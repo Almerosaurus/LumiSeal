@@ -1,5 +1,6 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { ChatMessage, LearningSession } from '../src/types/index.ts';
+import { getSwaggerHtml, OPENAPI_SPEC } from './openApiSpec.ts';
 import { evaluateTranscript, generateStudentReply } from './personaEngine.ts';
 
 const PORT = Number(process.env.PORT ?? 80);
@@ -61,6 +62,21 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (
+    method === 'GET' &&
+    (urlPath === '/api/openapi.json' || urlPath === '/openapi.json')
+  ) {
+    sendJson(res, 200, OPENAPI_SPEC);
+    return;
+  }
+
+  if (method === 'GET' && (urlPath === '/api/docs' || urlPath === '/docs')) {
+    setCorsHeaders(res);
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(getSwaggerHtml());
+    return;
+  }
+
+  if (
     method === 'POST' &&
     (urlPath === '/api/student/reply' || urlPath === '/student/reply')
   ) {
@@ -117,4 +133,5 @@ server.on('error', (err: NodeJS.ErrnoException) => {
 server.listen(PORT, HOST, () => {
   console.log(`[LumiSeal API] Berjalan di http://${HOST}:${PORT}`);
   console.log(`[LumiSeal API] Health check: http://localhost:${PORT}/api/health`);
+  console.log(`[LumiSeal API] Docs: http://localhost:${PORT}/api/docs`);
 });
