@@ -1,4 +1,5 @@
 import type { ChatMessage, LearningSession, ReplyType, StudentReply } from '@/types';
+import { postJson } from './apiClient';
 
 const EXAMPLE_KEYWORDS = [
   'contoh',
@@ -93,27 +94,41 @@ function chooseReplyType(
   return 'probe-deeper';
 }
 
+async function localFallbackReply(
+  session: LearningSession,
+  messages: ChatMessage[]
+): Promise<StudentReply> {
+  const userMessages = messages.filter((m) => m.sender === 'user');
+  const waitMs = 650 + ((userMessages.length * 137) % 450);
+  await delay(waitMs);
+
+  if (userMessages.length === 0) {
+    return {
+      replyType: 'clarify',
+      text: `Halo! Aku Lumi. Aku penasaran banget belajar tentang "${session.topic}". Boleh mulai jelasin konsep dasarnya dulu?`,
+    };
+  }
+
+  const lastUserMessage = userMessages[userMessages.length - 1];
+  const replyType = chooseReplyType(userMessages, lastUserMessage.text);
+  const seed = userMessages.length + lastUserMessage.text.length;
+  const text = pickFromPool(PHRASE_POOLS[replyType], seed, session.topic);
+
+  return { text, replyType };
+}
+
 export const StudentService = {
   async reply(
     session: LearningSession,
     messages: ChatMessage[]
   ): Promise<StudentReply> {
-    const userMessages = messages.filter((m) => m.sender === 'user');
-    const waitMs = 650 + ((userMessages.length * 137) % 450);
-    await delay(waitMs);
-
-    if (userMessages.length === 0) {
-      return {
-        replyType: 'clarify',
-        text: `Halo! Aku Lumi. Aku penasaran banget belajar tentang "${session.topic}". Boleh mulai jelasin konsep dasarnya dulu?`,
-      };
+    try {
+      return await postJson<StudentReply>('/student/reply', {
+        session,
+        messages,
+      });
+    } catch {
+      return localFallbackReply(session, messages);
     }
-
-    const lastUserMessage = userMessages[userMessages.length - 1];
-    const replyType = chooseReplyType(userMessages, lastUserMessage.text);
-    const seed = userMessages.length + lastUserMessage.text.length;
-    const text = pickFromPool(PHRASE_POOLS[replyType], seed, session.topic);
-
-    return { text, replyType };
   },
 };
