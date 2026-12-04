@@ -7,6 +7,7 @@ import type {
   LearningSession,
   UserProfile,
 } from '@/types';
+import { createUniqueId } from '@/utils';
 
 export {
   selectAverageScore,
@@ -49,7 +50,7 @@ export const useLearningStore = create<LearningState>((set) => ({
   error: null,
 
   createSession: (input) => {
-    const id = `session-${Date.now()}`;
+    const id = createUniqueId('session');
     const newSession: LearningSession = {
       id,
       topic: input.topic.trim(),

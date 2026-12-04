@@ -19,25 +19,19 @@ import {
 import { useLearningStore } from '@/store/useLearningStore';
 import { colors, layout, radius, spacing, typography } from '@/theme';
 import type { Difficulty, PdfDocument } from '@/types';
+import {
+  createUniqueId,
+  formatBytes,
+  mergeUniqueDocuments,
+  validateCreateSessionForm,
+  type CreateSessionFormErrors,
+} from '@/utils';
 
 const DIFFICULTIES: { value: Difficulty; label: string }[] = [
   { value: 'Beginner', label: 'Pemula' },
   { value: 'Intermediate', label: 'Menengah' },
   { value: 'Advanced', label: 'Lanjut' },
 ];
-
-interface FormErrors {
-  topic?: string;
-  objectives?: string;
-  picker?: string;
-}
-
-function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return 'Ukuran tidak diketahui';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 export default function CreateSessionScreen() {
   const router = useRouter();
@@ -47,7 +41,7 @@ export default function CreateSessionScreen() {
   const [objectives, setObjectives] = useState('');
   const [difficulty, setDifficulty] = useState<Difficulty>('Beginner');
   const [documents, setDocuments] = useState<PdfDocument[]>([]);
-  const [errors, setErrors] = useState<FormErrors>({});
+  const [errors, setErrors] = useState<CreateSessionFormErrors>({});
 
   const handlePickDocuments = async () => {
     setErrors((prev) => ({ ...prev, picker: undefined }));
@@ -62,27 +56,14 @@ export default function CreateSessionScreen() {
         return;
       }
 
-      const nextDocs: PdfDocument[] = result.assets.map((asset, index) => ({
-        id: `${asset.uri}-${Date.now()}-${index}`,
+      const nextDocs: PdfDocument[] = result.assets.map((asset) => ({
+        id: createUniqueId('doc'),
         name: asset.name,
         size: asset.size,
         uri: asset.uri,
       }));
 
-      setDocuments((prev) => {
-        const existingKeys = new Set(
-          prev.map((d) =>
-            d.size !== undefined ? `${d.name}::${d.size}` : d.uri
-          )
-        );
-        const uniqueNew = nextDocs.filter((d) => {
-          const key = d.size !== undefined ? `${d.name}::${d.size}` : d.uri;
-          if (existingKeys.has(key)) return false;
-          existingKeys.add(key);
-          return true;
-        });
-        return [...prev, ...uniqueNew];
-      });
+      setDocuments((prev) => mergeUniqueDocuments(prev, nextDocs));
     } catch {
       setErrors((prev) => ({
         ...prev,
@@ -96,13 +77,7 @@ export default function CreateSessionScreen() {
   };
 
   const validate = (): boolean => {
-    const nextErrors: FormErrors = {};
-    if (topic.trim().length < 3) {
-      nextErrors.topic = 'Topik minimal 3 karakter.';
-    }
-    if (objectives.trim().length < 8) {
-      nextErrors.objectives = 'Tujuan belajar minimal 8 karakter.';
-    }
+    const nextErrors = validateCreateSessionForm(topic, objectives);
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
   };
