@@ -20,6 +20,7 @@ import { AssessmentService, StudentService } from '@/services';
 import { useLearningStore } from '@/store/useLearningStore';
 import { colors, layout, radius, spacing, typography } from '@/theme';
 import type { ChatMessage } from '@/types';
+import { createId } from '@/utils/id';
 
 export default function TeachingChatScreen() {
   const router = useRouter();
@@ -52,7 +53,7 @@ export default function TeachingChatScreen() {
         if (cancelled) return;
         setChatError(null);
         addMessage(session.id, {
-          id: `msg-${Date.now()}`,
+          id: createId('msg'),
           sender: 'student',
           text: reply.text,
           replyType: reply.replyType,
@@ -97,7 +98,7 @@ export default function TeachingChatScreen() {
     if (!trimmed || isStudentTyping) return;
 
     const userMessage: ChatMessage = {
-      id: `msg-${Date.now()}`,
+      id: createId('msg'),
       sender: 'user',
       text: trimmed,
       createdAt: new Date().toISOString(),
@@ -112,7 +113,7 @@ export default function TeachingChatScreen() {
     try {
       const reply = await StudentService.reply(session, updatedMessages);
       addMessage(session.id, {
-        id: `msg-${Date.now() + 1}`,
+        id: createId('msg'),
         sender: 'student',
         text: reply.text,
         replyType: reply.replyType,
