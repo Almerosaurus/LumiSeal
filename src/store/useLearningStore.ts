@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { DEFAULT_PROFILE, INITIAL_SESSIONS } from '@/data/mockSessions';
+import { createId } from '@/utils/id';
 import type {
   Assessment,
   ChatMessage,
@@ -49,7 +50,7 @@ export const useLearningStore = create<LearningState>((set) => ({
   error: null,
 
   createSession: (input) => {
-    const id = `session-${Date.now()}`;
+    const id = createId('session');
     const newSession: LearningSession = {
       id,
       topic: input.topic.trim(),
