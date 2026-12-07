@@ -278,7 +278,7 @@ class RouteDiagram(Flowable):
         w = self.width
         center = w / 2
         self._box(center - 31 * mm, 86 * mm, 62 * mm, 14 * mm, "Root Stack", "src/app/_layout.tsx", PRIMARY_LIGHT)
-        self._box(8 * mm, 61 * mm, 46 * mm, 14 * mm, "Welcome", "route: /", WHITE)
+        self._box(8 * mm, 61 * mm, 46 * mm, 14 * mm, "Auth Entry", "/login /register", WHITE)
         self._box(center - 31 * mm, 61 * mm, 62 * mm, 14 * mm, "Main NativeTabs", "route group: /(tabs)", PRIMARY_LIGHT)
         self._box(w - 58 * mm, 61 * mm, 50 * mm, 14 * mm, "Stack Screens", "create, chat, assessment", WHITE)
         self._arrow(center, 86 * mm, 31 * mm, 75 * mm)
@@ -318,7 +318,7 @@ def page_decor(canvas, doc):
     canvas.setFillColor(MUTED)
     canvas.drawString(18 * mm, height - 11 * mm, "LumiSeal | Dokumentasi Aplikasi dan API")
     canvas.drawRightString(width - 18 * mm, 10 * mm, f"Halaman {doc.page}")
-    canvas.drawString(18 * mm, 10 * mm, "Dokumen teknis - 3 Desember 2026")
+    canvas.drawString(18 * mm, 10 * mm, "Dokumen teknis - 7 Desember 2026")
     canvas.restoreState()
 
 
@@ -339,17 +339,17 @@ def cover(story):
         ["Repository", "https://github.com/Almerosaurus/LumiSeal"],
         ["Base URL API", "https://navyseal.stei.site/api"],
         ["Dokumentasi API", "https://navyseal.stei.site/api/docs"],
-        ["Versi dokumen", "1.0 - 3 Desember 2026"],
+        ["Versi dokumen", "2.0 - 7 Desember 2026"],
     ]
     story.append(table(metadata, [42 * mm, 132 * mm], header=False))
     story.append(Spacer(1, 8 * mm))
     story.append(
         callout(
             "Status yang didokumentasikan",
-            "Aplikasi mobile dapat dijalankan dan LumiSeal API v0.2.0 tersedia melalui Cloudflare Tunnel. "
-            "Endpoint student/reply dan assessment/evaluate telah diverifikasi dengan HTTP 200. "
-            "Integrasi API ke klien mobile serta login dibedakan secara eksplisit sebagai pekerjaan lanjutan; "
-            "endpoint login yang tercantum adalah kontrak rencana, bukan endpoint yang tersedia pada OpenAPI v0.2.0.",
+            "Autentikasi, protected routes, integrasi API mobile, profil, sesi per akun, dan persistensi offline "
+            "telah diimplementasikan pada repository bersama backend OpenAPI v0.3.0. API produksi tetap v0.2.0 "
+            "dengan health, student/reply, dan assessment/evaluate sampai versi baru dideploy. Integrasi dua API "
+            "kelompok lain, pengujian perangkat, deployment, dan build APK dibedakan sebagai pekerjaan lanjutan.",
             SUCCESS_LIGHT,
         )
     )
@@ -379,34 +379,35 @@ def build_story():
     )
     story.append(
         p(
-            "Alur utama pengguna adalah Welcome -> Beranda -> Buat Sesi -> Chat Lumi -> Penilaian -> Progres. "
-            "Pengguna dapat memilih tingkat kesulitan dan melampirkan PDF sebagai materi referensi. Pada "
-            "prototipe mobile, sesi disimpan dalam memori dengan Zustand dan mock services masih tersedia "
-            "sebagai fallback pengembangan. LumiSeal API menyediakan balasan Lumi dan evaluasi melalui HTTPS."
+            "Setelah Register atau Login, alur utama adalah Beranda -> Buat Sesi -> Chat Lumi -> Penilaian -> Progres. "
+            "Pengguna dapat memilih tingkat kesulitan dan melampirkan PDF sebagai referensi. Sesi disimpan pada "
+            "backend per akun dan dalam cache perangkat dengan antrean sinkronisasi. Chat dan penilaian memakai "
+            "API LumiSeal secara remote-first dengan validasi respons dan fallback lokal yang terlihat oleh pengguna."
         )
     )
     story += section("2. Kerangka Aplikasi")
     story += subsection("2.1 Teknologi")
     tech_rows = [
         ["Bagian", "Teknologi", "Kegunaan"],
-        ["Aplikasi mobile", "React Native 0.88.1, Expo SDK 58.1.0, TypeScript 6.0.3", "UI dan interaksi Android, iOS, serta web."],
-        ["Navigasi", "Expo Router 58.0.33, Stack dan NativeTabs", "Root stack, tiga tab utama, dan parameter sessionId."],
-        ["State global", "Zustand 5.1.0", "Profil, sesi, chat, status penilaian, loading, dan error."],
+        ["Aplikasi mobile", "React Native 0.88.1, Expo SDK 58.1.1, TypeScript 6.0.3", "UI dan interaksi Android, iOS, serta web."],
+        ["Navigasi", "Expo Router 58.0.34, Stack.Protected dan NativeTabs", "Auth entry, protected app routes, tiga tab, dan parameter sessionId."],
+        ["State global", "Zustand 5.1.0 dan AsyncStorage", "Auth, profil, sesi, cache per akun, dan antrean sinkronisasi."],
+        ["Token storage", "Expo SecureStore 58.0.3", "Refresh token terenkripsi native; access token hanya di memori."],
         ["Komponen UI", "React Native Paper 5.15.5 dan komponen internal", "Button, card, input, dialog, safe area, dan design tokens."],
-        ["Dokumen", "expo-document-picker 58.0.5", "Memilih satu atau beberapa PDF; isi PDF belum diparsing oleh klien."],
-        ["API sendiri", "LumiSeal API 0.2.0, OpenAPI 3.0.3", "Health check, balasan Lumi, dan evaluasi penjelasan."],
+        ["Dokumen", "expo-document-picker 58.0.5", "Memilih/deduplikasi PDF; isi PDF belum diparsing dan URI lokal tidak disimpan server."],
+        ["API sendiri", "Repository API 0.3.0, produksi 0.2.0, OpenAPI 3.0.3", "Auth, profil, sesi, health, balasan Lumi, dan evaluasi."],
         ["Akses publik", "HTTPS dan Cloudflare Tunnel", "Meneruskan navyseal.stei.site/api ke origin API pada port 80."],
-        ["Pengujian", "Jest 30, jest-expo 58, React Native Testing Library 14", "Unit test, component smoke test, dan test navigasi awal."],
+        ["Pengujian", "Jest 30, Node test runner, Testing Library 14", "55 mobile test dan 9 integrasi backend."],
     ]
     story.append(table(tech_rows, [31 * mm, 65 * mm, 78 * mm]))
     story += subsection("2.2 Batas versi yang didokumentasikan")
     story.extend(
         bullets(
             [
-                "Tujuh layar mobile sudah tersedia; layar Login adalah rancangan tambahan.",
-                "Data awal profil dan riwayat berasal dari mockSessions.ts dan belum merepresentasikan akun server.",
-                "Mode yang dilaporkan GET /health saat verifikasi adalah persona. Respons API berhasil, tetapi hal ini bukan bukti koneksi ke LLM eksternal.",
-                "Fitur login dan integrasi klien dengan API digambarkan sebagai target implementasi agar pembaca dapat membedakan kapabilitas API dan pekerjaan mobile berikutnya.",
+                "Register, Login, Beranda, Buat Sesi, Chat, Penilaian, Progres, dan Profil telah tersedia; entry memulihkan sesi lalu mengarahkan pengguna.",
+                "Profil dan riwayat berasal dari backend per akun atau cache akun yang sama; mockSessions.ts tidak lagi menjadi sumber data aplikasi.",
+                "Mode health produksi yang diverifikasi adalah persona. Keberhasilan API bukan bukti koneksi ke LLM eksternal.",
+                "OpenAPI 0.3.0 tersedia pada repository/lokal. Produksi tetap 0.2.0 sampai deployment; dua API kelompok lain belum diintegrasikan karena kontraknya belum diberikan.",
             ]
         )
     )
@@ -415,45 +416,48 @@ def build_story():
     story += section("2.3 Struktur folder")
     structure_rows = [
         ["Folder / file", "Isi dan tanggung jawab"],
-        ["src/app/_layout.tsx", "Root Stack, PaperProvider, SafeAreaProvider, StatusBar, dan splash handling."],
-        ["src/app/index.tsx", "Welcome dan pintu masuk ke /(tabs)."],
-        ["src/app/(tabs)/", "NativeTabs serta layar Beranda, Progres, dan Profil."],
-        ["src/app/create-session.tsx", "Form topik, tujuan, tingkat kesulitan, dan PDF picker."],
-        ["src/app/chat.tsx", "Percakapan, indikator mengetik, pengiriman pesan, dan konfirmasi akhir sesi."],
-        ["src/app/assessment.tsx", "Skor keseluruhan, metrik, miskonsepsi, konsep perbaikan, dan rekomendasi."],
-        ["src/components/ui/", "Komponen reusable: AppButton, AppCard, ScreenContainer, Mascot, state, dan ScoreBar."],
-        ["src/services/", "StudentService dan AssessmentService lokal; ApiService mobile merupakan pekerjaan integrasi berikutnya."],
-        ["src/store/", "Zustand store dan selector untuk statistik serta progres."],
-        ["src/theme/ dan src/types/", "Design tokens dan tipe domain TypeScript."],
-        ["src/utils/", "Validasi/helper form dan generator ID unik untuk sesi serta pesan."],
-        ["__tests__/ dan test-utils/", "Lima suite Jest dan fixture bersama."],
+        ["src/app/_layout.tsx", "Splash, rehydrate cache, restore auth, Root Stack, dan Stack.Protected."],
+        ["src/app/index.tsx", "Entry yang mengarahkan signedOut ke /login dan signedIn ke /(tabs)."],
+        ["src/app/login.tsx dan register.tsx", "Form autentikasi, validasi, loading, error, dan navigasi akun."],
+        ["src/app/(tabs)/", "NativeTabs serta layar Beranda, Progres, dan Profil/Logout."],
+        ["src/app/create-session.tsx", "Form dengan batas input, PDF picker, dan sinkronisasi sesi."],
+        ["src/app/chat.tsx", "Percakapan remote-first, fallback terlihat, dan antrean penyimpanan."],
+        ["src/app/assessment.tsx", "Skor, metrik, miskonsepsi, konsep perbaikan, dan rekomendasi."],
+        ["src/components/ui/", "Komponen reusable termasuk SyncNotice dan state antarmuka."],
+        ["src/services/", "ApiClient, auth/session services, validators, token storage, dan fallback."],
+        ["src/store/", "Auth store, learning store persisten, generation guard, dan selector."],
+        ["server/", "Node HTTP, scrypt, token rotation, validasi, OpenAPI, dan JSON store atomik."],
+        ["src/theme/, types/, utils/", "Design tokens, kontrak TypeScript, validasi, dan generator ID."],
+        ["__tests__/, server/__tests__/", "Sembilan suite mobile dan sembilan integrasi backend."],
     ]
     story.append(table(structure_rows, [55 * mm, 119 * mm]))
     story += subsection("2.4 Alur data")
     story.append(
         p(
-            "Layar tidak memiliki akses database. Pada prototipe, interaksi layar mengubah Zustand store dan "
-            "memanggil StudentService atau AssessmentService lokal. Kontrak API produksi sudah tersedia untuk "
-            "menggantikan dua service tersebut melalui satu lapisan ApiService. Pemisahan ini menjaga agar "
-            "perubahan sumber data tidak memaksa perubahan pada komponen layar."
+            "Layar mengubah Zustand store dan menyimpan snapshot lokal lebih dahulu. SessionService mengirim DTO "
+            "ke backend per akun; URI PDF lokal dibuang. StudentService dan AssessmentService memvalidasi respons "
+            "API. Timeout, gangguan jaringan, HTTP 5xx, atau respons tidak valid dapat memakai fallback lokal, "
+            "sedangkan HTTP 400 dan kegagalan autentikasi ditampilkan. Generation guard mencegah respons lama "
+            "menimpa logout atau akun baru."
         )
     )
     story.append(
         Preformatted(
-            "PROTOTIPE MOBILE\n"
-            "Layar -> Zustand store -> StudentService / AssessmentService lokal -> layar\n\n"
-            "TARGET INTEGRASI API\n"
-            "Layar -> ApiService -> HTTPS navyseal.stei.site/api -> Cloudflare Tunnel\n"
-            "      -> origin API port 80 -> JSON response -> Zustand store -> layar",
+            "ALUR APLIKASI\n"
+            "Layar -> Zustand + AsyncStorage -> antrean SessionService -> API /sessions\n\n"
+            "CHAT / PENILAIAN\n"
+            "Layar -> ApiClient + Bearer -> HTTPS navyseal.stei.site/api\n"
+            "      -> response validator -> Zustand; fallback lokal hanya untuk kegagalan yang sesuai",
             styles["DocCode"],
         )
     )
     story.append(
         callout(
             "Perbaikan yang sudah diterapkan",
-            "Generator ID sekarang menambahkan sequence pada timestamp sehingga dua sesi atau pesan yang "
-            "dibuat dalam milidetik yang sama tidak lagi berbagi ID. Validasi form dan deduplikasi PDF juga "
-            "diekstrak ke src/utils/createSession.ts agar dapat diuji secara terpisah.",
+            "Password memakai scrypt dengan salt; hanya hash token yang disimpan. Refresh token dirotasi dan "
+            "logout mencabut access serta refresh token terkait. Penyimpanan JSON memakai antrean mutasi dan "
+            "atomic rename. Di mobile, pemeriksaan objek sesi mencegah flag pending hilang ketika pesan baru "
+            "dibuat sebelum respons request yang lebih lama tiba.",
         )
     )
     story.append(PageBreak())
@@ -461,33 +465,32 @@ def build_story():
     story += section("3. Arsitektur Navigasi")
     story.append(
         p(
-            "Navigasi menggunakan file-based routing Expo Router. Root layout memasang Stack tanpa header "
-            "bawaan. Welcome menggunakan router.replace untuk masuk ke grup /(tabs), sedangkan halaman "
-            "detail menggunakan router.push atau router.replace sesuai alur. Chat dan Penilaian menerima "
-            "parameter sessionId untuk menemukan sesi pada store."
+            "Navigasi menggunakan file-based routing Expo Router. Root layout menunggu rehydrasi AsyncStorage "
+            "dan pemulihan refresh token, kemudian Stack.Protected membatasi route berdasarkan status auth. "
+            "Halaman detail menggunakan router.push atau router.replace. Chat dan Penilaian menerima sessionId "
+            "untuk menemukan sesi pada store."
         )
     )
     story.append(RouteDiagram())
     story.append(Spacer(1, 4 * mm))
     nav_rows = [
         ["Route", "Navigator / peran", "Perpindahan utama"],
-        ["/", "Welcome di root Stack", "Mulai Belajar -> replace /(tabs)."],
-        ["/(tabs)", "NativeTabs", "Beranda, Progres, dan Profil."],
+        ["/", "Entry di root Stack", "Restoring -> Login atau /(tabs)."],
+        ["/login dan /register", "Route untuk signedOut", "Sukses auth -> /(tabs)."],
+        ["/(tabs)", "NativeTabs terproteksi", "Beranda, Progres, dan Profil."],
         ["/(tabs)/progress", "Tab Progres", "Membuka Penilaian berdasarkan sessionId."],
-        ["/(tabs)/profile", "Tab Profil", "Profil dan ringkasan aktivitas; Logout direncanakan."],
-        ["/create-session", "Root Stack screen", "Beranda -> Buat Sesi -> Chat."],
-        ["/chat?sessionId=...", "Root Stack screen", "Akhiri dan nilai -> replace /assessment."],
-        ["/assessment?sessionId=...", "Root Stack screen", "Menuju Progres atau Beranda."],
-        ["/login (rencana)", "Auth Stack di dalam root Stack", "Belum login -> Login; sukses -> /(tabs)."],
+        ["/(tabs)/profile", "Tab Profil", "Profil, ringkasan aktivitas, dan Logout."],
+        ["/create-session", "Protected Stack screen", "Beranda -> Buat Sesi -> Chat."],
+        ["/chat?sessionId=...", "Protected Stack screen", "Akhiri dan nilai -> replace /assessment."],
+        ["/assessment?sessionId=...", "Protected Stack screen", "Menuju Progres atau Beranda."],
     ]
     story.append(table(nav_rows, [45 * mm, 55 * mm, 74 * mm]))
-    story += subsection("3.1 Navigasi setelah login tersedia")
+    story += subsection("3.1 Protected routes")
     story.append(
         p(
-            "Root layout akan memilih Auth Stack atau Main NativeTabs berdasarkan status pemulihan sesi. "
-            "Saat token diperiksa, aplikasi menampilkan loading. Pengguna tanpa sesi diarahkan ke /login; "
-            "pengguna dengan sesi valid diarahkan ke /(tabs). Rute utama tidak lagi dapat dibuka tanpa "
-            "autentikasi, dan Logout mengembalikan pengguna ke /login."
+            "Pengguna signedOut hanya dapat membuka Login/Register; signedIn diarahkan ke Main NativeTabs. "
+            "Tabs, create-session, chat, dan assessment dilindungi Stack.Protected, termasuk saat deep link. "
+            "Logout menaikkan auth epoch sehingga refresh yang masih berjalan tidak dapat memulihkan sesi lama."
         )
     )
     story.append(PageBreak())
@@ -495,34 +498,36 @@ def build_story():
     story += section("4. Daftar Layar")
     screen_rows = [
         ["Layar", "Isi dan fungsi", "Data / endpoint"],
-        ["Welcome", "Maskot, nama produk, penjelasan learning by teaching, tombol Mulai Belajar.", "Tidak membutuhkan API."],
-        ["Beranda", "Sapaan, statistik, tombol Mulai Mengajar, dan lima sesi terbaru.", "Zustand; pengambilan data server direncanakan."],
-        ["Buat Sesi", "Input topik dan tujuan, pilihan level, serta beberapa PDF dengan hapus/deduplikasi.", "Validasi lokal; pembuatan sesi server direncanakan."],
-        ["Chat Lumi", "Riwayat bubble, indikator berpikir, input multiline, kirim, dan dialog Akhiri.", "Target: POST /student/reply."],
-        ["Hasil Penilaian", "Skor total, empat metrik, miskonsepsi, konsep perbaikan, dan rekomendasi.", "Target: POST /assessment/evaluate."],
-        ["Progres", "Rata-rata, skor tertinggi, tren, perbandingan topik, miskonsepsi, dan riwayat.", "Selector Zustand; persistensi server direncanakan."],
-        ["Profil", "Identitas, bio, total sesi, dan sesi selesai.", "Target setelah auth: GET /auth/me."],
-        ["Login (rencana)", "Email, password, validasi, loading, pesan error, dan pemulihan sesi.", "Rencana: POST /auth/login dan /auth/refresh."],
+        ["Login", "Email, password, validasi, loading, error, dan pemulihan sesi.", "POST /auth/login dan /auth/refresh pada API 0.3.0."],
+        ["Register", "Nama, email, password, validasi, dan pembuatan akun.", "POST /auth/register pada API 0.3.0."],
+        ["Beranda", "Sapaan, statistik, sinkronisasi, dan lima sesi terbaru.", "GET /profile dan /sessions; cache akun."],
+        ["Buat Sesi", "Input tervalidasi, level, PDF, dan status penyimpanan.", "PUT /sessions/:id; fallback antrean offline."],
+        ["Chat Lumi", "Bubble, indikator, input, fallback notice, dan dialog Akhiri.", "POST /student/reply dan sinkronisasi sesi."],
+        ["Hasil Penilaian", "Skor, metrik, miskonsepsi, konsep perbaikan, dan rekomendasi.", "POST /assessment/evaluate dan PUT /sessions/:id."],
+        ["Progres", "Rata-rata, tren, topik, miskonsepsi, riwayat, dan status sync.", "Selector atas sesi server/cache."],
+        ["Profil", "Identitas, email, bio, statistik, dan Logout.", "GET/PATCH /profile; POST /auth/logout."],
     ]
     story.append(table(screen_rows, [31 * mm, 88 * mm, 55 * mm]))
     story += subsection("4.1 Form dan validasi")
     form_rows = [
         ["Aturan", "Perilaku"],
-        ["Topik", "Wajib, minimal 3 karakter setelah trim; error ditampilkan di bawah input."],
-        ["Tujuan belajar", "Wajib, minimal 8 karakter setelah trim."],
+        ["Topik", "Wajib, 3-200 karakter setelah trim; error ditampilkan di bawah input."],
+        ["Tujuan belajar", "Wajib, 8-5000 karakter setelah trim."],
+        ["Email dan password", "Email dinormalisasi; password Login wajib, Register minimal 8 karakter."],
         ["Tingkat kesulitan", "Beginner/Pemula, Intermediate/Menengah, atau Advanced/Lanjut."],
-        ["PDF", "Opsional dan dapat lebih dari satu; duplikat berdasarkan nama+ukuran atau URI dicegah."],
-        ["Pesan chat", "Tombol kirim nonaktif untuk pesan kosong atau ketika Lumi sedang mengetik."],
-        ["Loading/error/empty", "Komponen LoadingState, ErrorState, EmptyState, dan banner error chat tersedia."],
+        ["PDF", "Opsional dan dapat lebih dari satu; duplikat nama+ukuran atau URI dicegah."],
+        ["Pesan chat", "Maksimal 20000 karakter; tombol nonaktif saat kosong atau Lumi mengetik."],
+        ["Loading/error/empty", "State antarmuka dan SyncNotice untuk cache/fallback/sinkronisasi tersedia."],
     ]
     story.append(table(form_rows, [45 * mm, 129 * mm]))
     story += subsection("4.2 Status kondisi antarmuka")
     story.append(
         p(
-            "Beranda dan Progres memiliki cabang loading, error, dan data kosong. Chat menangkap kegagalan "
-            "service dan menampilkan pesan yang dapat dipahami pengguna. Penilaian menampilkan EmptyState "
-            "jika sessionId tidak ditemukan atau sesi belum selesai. Penanganan timeout dan cache untuk API "
-            "kelompok lain akan ditambahkan bersama integrasi lintas kelompok."
+            "Beranda dan Progres menampilkan loading, error, data kosong, serta status sinkronisasi. Chat "
+            "menampilkan kegagalan service dan penggunaan fallback. Penilaian menampilkan EmptyState jika "
+            "sessionId tidak ditemukan. Penolakan auth membersihkan sesi, sedangkan timeout/gangguan jaringan "
+            "saat refresh tidak menghapus cache. Integrasi API kelompok lain akan memakai pola timeout/cache "
+            "yang sama setelah kontrak tersedia."
         )
     )
     story.append(PageBreak())
@@ -530,42 +535,43 @@ def build_story():
     story += section("5. Login dan Autentikasi")
     story.append(
         callout(
-            "Status kontrak login",
-            "OpenAPI LumiSeal v0.2.0 belum memiliki endpoint autentikasi. Seluruh route /auth pada bagian "
-            "ini adalah rencana kontrak untuk rilis berikutnya dan belum dapat dipanggil. Nama field, masa "
-            "berlaku token, serta respons final harus ditetapkan pada OpenAPI sebelum implementasi mobile.",
-            WARNING_LIGHT,
+            "Status implementasi autentikasi",
+            "Seluruh route /auth berikut telah diimplementasikan dan diuji pada backend repository OpenAPI "
+            "v0.3.0. Produksi publik masih v0.2.0 dan belum menyediakan route tersebut sampai deployment. "
+            "Access token berumur sekitar 15 menit dan refresh token sekitar 30 hari; keduanya opaque dan "
+            "hanya hash-nya yang disimpan backend.",
+            SUCCESS_LIGHT,
         )
     )
-    story += subsection("5.1 Endpoint yang direncanakan")
+    story += subsection("5.1 Endpoint yang diimplementasikan")
     auth_rows = [
-        ["Metode dan route rencana", "Fungsi yang dijanjikan", "Status"],
-        ["POST /auth/register", "Membuat akun dengan nama, email, dan password.", "Rencana; belum ada di v0.2.0."],
-        ["POST /auth/login", "Memvalidasi kredensial dan mengembalikan access/refresh token.", "Rencana; belum ada di v0.2.0."],
-        ["POST /auth/refresh", "Mengganti access token dengan refresh token yang valid.", "Rencana; belum ada di v0.2.0."],
-        ["POST /auth/logout", "Mencabut sesi/refresh token pada server.", "Rencana; belum ada di v0.2.0."],
-        ["GET /auth/me", "Mengambil profil pengguna yang sedang login.", "Rencana; belum ada di v0.2.0."],
+        ["Metode dan route", "Fungsi", "Status"],
+        ["POST /auth/register", "Membuat akun dengan nama, email, dan password.", "Tersedia pada repository v0.3.0."],
+        ["POST /auth/login", "Memvalidasi kredensial dan mengembalikan access/refresh token.", "Tersedia pada repository v0.3.0."],
+        ["POST /auth/refresh", "Merotasi access/refresh token dan menolak reuse.", "Tersedia pada repository v0.3.0."],
+        ["POST /auth/logout", "Mencabut access dan refresh token terkait.", "Tersedia pada repository v0.3.0."],
+        ["GET /auth/me", "Mengambil pengguna dari Bearer access token.", "Tersedia pada repository v0.3.0."],
     ]
     story.append(table(auth_rows, [48 * mm, 78 * mm, 48 * mm]))
-    story += subsection("5.2 Alur aplikasi yang akan diterapkan")
+    story += subsection("5.2 Alur aplikasi")
     auth_steps = [
-        "Aplikasi membuka layar loading dan membaca refresh token dari penyimpanan terenkripsi perangkat.",
-        "Jika token tersedia, aplikasi memanggil POST /auth/refresh. Sesi valid membuka Main NativeTabs; sesi tidak valid membuka Login.",
-        "Form Login memvalidasi format email dan password, lalu memanggil POST /auth/login dengan loading dan pesan error umum.",
-        "Access token disimpan di memori; refresh token disimpan dengan mekanisme secure storage. ApiService menambahkan Authorization: Bearer <access-token>.",
-        "Respons 401 memicu satu refresh dan satu retry. Jika refresh gagal, token dihapus dan pengguna dikembalikan ke Login.",
-        "Logout memanggil POST /auth/logout, menghapus token perangkat, membersihkan state akun, lalu kembali ke Login.",
+        "Root layout menunggu rehydrasi AsyncStorage dan membaca refresh token dari SecureStore native; web memakai browser storage sebagai fallback pengembangan.",
+        "Jika token tersedia, aplikasi memanggil POST /auth/refresh. Sesi valid membuka Main NativeTabs; penolakan auth membuka Login.",
+        "Login dan Register memvalidasi form, menampilkan loading/error, lalu menyimpan refresh token baru.",
+        "Access token hanya disimpan di memori. ApiClient menambahkan Authorization: Bearer <access-token>.",
+        "Respons 401 memicu satu refresh dan satu retry. Penolakan 401 membersihkan sesi; timeout/network/server error tidak menghapus cache.",
+        "Logout memanggil POST /auth/logout, mencabut token server, menghapus kredensial/cache akun, dan mengalahkan request lama melalui auth epoch.",
     ]
     for index, item in enumerate(auth_steps, start=1):
         story.append(p(f"{index}. {item}"))
-    story += subsection("5.3 Berkas mobile yang akan ditambahkan")
+    story += subsection("5.3 Berkas implementasi")
     login_files = [
-        ["Berkas rencana", "Tanggung jawab"],
-        ["src/app/login.tsx", "Form Login dan navigasi setelah autentikasi."],
-        ["src/services/api.ts", "Base URL, timeout, JSON parsing, Authorization, refresh, retry, dan error mapping."],
-        ["src/services/authService.ts", "Fungsi register, login, refresh, logout, dan me."],
-        ["src/store/useAuthStore.ts", "Status restoring, signedOut, signedIn, profil, serta token di memori."],
-        ["Secure token storage", "Menyimpan refresh token; token tidak ditanam sebagai EXPO_PUBLIC variable."],
+        ["Berkas", "Tanggung jawab"],
+        ["src/app/login.tsx dan register.tsx", "Form autentikasi dan navigasi."],
+        ["src/services/apiClient.ts", "Base URL, timeout, validasi, Bearer, refresh, retry, dan error taxonomy."],
+        ["src/services/authService.ts dan tokenStorage.ts", "Kontrak auth dan penyimpanan refresh token."],
+        ["src/store/useAuthStore.ts", "Status auth, deduplikasi refresh, dan auth epoch."],
+        ["server/auth.ts, index.ts, store.ts", "Scrypt, token lifecycle, route auth, dan persistensi atomik."],
     ]
     story.append(table(login_files, [57 * mm, 117 * mm]))
     story.append(PageBreak())
@@ -577,11 +583,12 @@ def build_story():
         ["Base URL produksi", "https://navyseal.stei.site/api"],
         ["Swagger UI", "https://navyseal.stei.site/api/docs"],
         ["OpenAPI", "https://navyseal.stei.site/api/openapi.json"],
-        ["Versi API", "LumiSeal API 0.2.0; OpenAPI 3.0.3"],
+        ["Versi API", "Repository 0.3.0; produksi 0.2.0; OpenAPI 3.0.3."],
         ["Origin API", "HTTP port 80. aaPanel port 1122 adalah administrasi, bukan API."],
-        ["Format", "JSON; Content-Type: application/json untuk POST."],
-        ["Metode yang diumumkan CORS", "GET, POST, OPTIONS; header Content-Type dan Authorization."],
-        ["Autentikasi v0.2.0", "Belum ada security scheme pada OpenAPI; Authorization digunakan setelah auth tersedia."],
+        ["Format", "JSON; Content-Type: application/json untuk POST/PUT/PATCH."],
+        ["Metode yang diumumkan CORS", "GET, POST, PUT, PATCH, OPTIONS; header Content-Type dan Authorization."],
+        ["Autentikasi v0.3.0", "Bearer opaque token; auth/profile/sessions tersedia pada repository dan menunggu deployment."],
+        ["Persistensi backend", "server/data/lumiseal.json dengan password hash, token hash, profil, dan sesi."],
     ]
     story.append(table(api_rows, [52 * mm, 122 * mm]))
     story += subsection("6.2 Endpoint yang tersedia")
@@ -590,6 +597,9 @@ def build_story():
         ["GET /health", "Memeriksa service, port, mode aktif, dan timestamp.", "Tanpa body; 200 berisi ok, service, port, mode, timestamp."],
         ["POST /student/reply", "Menghasilkan satu pertanyaan/balasan Lumi berdasarkan sesi dan riwayat.", "SessionRequest; 200 StudentReply; 400 payload tidak valid."],
         ["POST /assessment/evaluate", "Menilai penjelasan berdasarkan sesi dan transkrip.", "SessionRequest; 200 Assessment; 400 payload tidak valid."],
+        ["GET/PATCH /profile", "Membaca atau memperbarui profil pemilik token.", "v0.3.0; Bearer; 200 profile; 401 token tidak valid."],
+        ["GET /sessions", "Mengambil seluruh sesi milik pengguna.", "v0.3.0; Bearer; 200 array sessions."],
+        ["GET/PUT /sessions/:id", "Membaca atau create/replace sesi dengan ID offline.", "v0.3.0; Bearer; ownership dan validasi diterapkan."],
     ]
     story.append(table(endpoint_rows, [43 * mm, 72 * mm, 59 * mm]))
     story += subsection("6.3 SessionRequest")
@@ -604,15 +614,15 @@ def build_story():
         ["Peran sender", "user adalah pengajar/pemberi penjelasan; student adalah Lumi sebagai murid."],
     ]
     story.append(table(request_rows, [48 * mm, 126 * mm]))
+    story.append(PageBreak())
     story += subsection("6.4 Bentuk respons")
     response_rows = [
         ["Schema", "Field dan tipe"],
         ["StudentReply", "text: string. replyType: string enum clarify, probe-deeper, ask-example, check-understanding, atau wrap-up."],
-        ["Assessment - skor", "overall, conceptualAccuracy, completeness, clarity, useOfExamples: number. OpenAPI tidak menetapkan nilai minimum/maksimum."],
+        ["Assessment - skor", "overall, conceptualAccuracy, completeness, clarity, useOfExamples: number dalam rentang 0-100."],
         ["Assessment - daftar", "misconceptions, conceptsToImprove, recommendations: array dengan item string."],
     ]
     story.append(table(response_rows, [43 * mm, 131 * mm]))
-    story.append(PageBreak())
 
     story += section("6.5 Contoh request dan respons")
     story.append(p("Balasan Lumi", "Subsection"))
@@ -674,41 +684,40 @@ def build_story():
     )
     story += subsection("6.6 Hasil verifikasi API")
     verification_rows = [
-        ["Pemeriksaan", "Hasil 3 Desember 2026"],
-        ["GET /api/docs dan /api/openapi.json", "HTTP 200; Swagger dan OpenAPI 3.0.3 dapat dibaca."],
-        ["GET /api/health", "HTTP 200; service lumiseal-api, port 80, mode persona."],
-        ["POST /api/student/reply", "HTTP 200; mengembalikan text dan replyType=ask-example."],
-        ["POST /api/assessment/evaluate", "HTTP 200; mengembalikan skor dan seluruh array evaluasi."],
+        ["Pemeriksaan", "Hasil"],
+        ["Produksi 3 Desember 2026", "Docs, OpenAPI, health, student/reply, dan assessment/evaluate merespons HTTP 200; mode persona."],
+        ["Backend 7 Desember 2026", "9 test Node lulus: auth, rotasi/reuse, logout, profil, ownership, payload, dan persistensi."],
+        ["Kontrak repository", "OpenAPI 0.3.0 mencakup Bearer, auth, profile, sessions, dan endpoint v0.2.0 yang kompatibel."],
+        ["Batas produksi", "Endpoint v0.3.0 tidak diklaim live sampai backend baru dideploy."],
     ]
     story.append(table(verification_rows, [65 * mm, 109 * mm]))
-    story.append(PageBreak())
     story += section("7. Hasil Pengujian Mobile dan Pekerjaan Lanjutan")
     test_rows = [
         ["Pengujian", "Hasil"],
-        ["Jest", "5 suite dan 22 test lulus; mencakup validasi, PDF, selector, store, services, dan Welcome."],
-        ["Coverage terkonfigurasi", "Statement 85,16%; route, mock data, theme, dan types dikecualikan."],
-        ["Lint dan TypeScript", "npm run lint dan npx tsc --noEmit lulus."],
-        ["Expo Doctor", "20/20 pemeriksaan lulus."],
+        ["Jest mobile", "9 suite dan 55 test lulus; auth, API, store, sync, selector, service, dan validasi."],
+        ["Node backend", "9 integrasi test lulus; auth, ownership, CORS, validasi, dan persistensi restart."],
+        ["Lint dan TypeScript", "Mobile dan backend lulus lint/typecheck."],
+        ["Expo Doctor", "20/20 pemeriksaan lulus setelah patch Expo 58.1.1 dan Router 58.0.34."],
         ["Web export", "expo export --platform web berhasil mem-bundle seluruh route."],
+        ["Build config", "eas.json profile preview APK tervalidasi; build cloud belum dijalankan."],
     ]
     story.append(table(test_rows, [55 * mm, 119 * mm]))
     story += subsection("7.1 Integrasi berikutnya")
     story.extend(
         bullets(
             [
-                "Menambahkan EXPO_PUBLIC_API_URL=https://navyseal.stei.site/api dan ApiService dengan timeout, JSON validation, serta pesan error.",
-                "Mengganti panggilan mock StudentService dan AssessmentService dengan endpoint produksi sambil mempertahankan fallback yang jelas.",
-                "Menetapkan kontrak /auth pada OpenAPI sebelum membangun Login dan protected routes.",
-                "Menambahkan uji integrasi mobile-to-API, uji fungsional perangkat, serta integrasi nyata dengan minimal dua API kelompok lain.",
+                "Mendeploy backend OpenAPI 0.3.0 ke origin produksi dan mengulang verifikasi auth/profile/sessions melalui HTTPS.",
+                "Memperoleh base URL/OpenAPI dan kredensial minimal dua API kelompok lain untuk integrasi fitur nyata dengan timeout/cache/fallback.",
+                "Menjalankan uji fungsional pada perangkat fisik dan membangun APK melalui akun Expo/EAS.",
+                "Menambahkan parsing/retrieval isi PDF sebagai pekerjaan lanjutan; saat ini hanya metadata yang disimpan dan URI lokal dibuang.",
             ]
         )
     )
     story.append(Spacer(1, 5 * mm))
     story.append(
         p(
-            "Sumber verifikasi: kode LumiSeal, package.json, OpenAPI 3.0.3 pada /api/openapi.json, "
-            "serta respons HTTP endpoint yang disebutkan. Tidak ada endpoint auth atau fitur server lain "
-            "yang diasumsikan tersedia tanpa kontrak.",
+            "Sumber verifikasi: kode dan test LumiSeal, OpenAPI repository 0.3.0, serta OpenAPI produksi 0.2.0. "
+            "Fitur yang membutuhkan deployment, API kelompok lain, perangkat, atau akun EAS tidak diklaim selesai.",
             "Small",
         )
     )
