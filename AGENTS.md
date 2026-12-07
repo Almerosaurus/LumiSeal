@@ -18,6 +18,8 @@ npx expo start              # start the dev server
 npx expo lint               # lint
 npx tsc --noEmit            # typecheck
 npm test -- --runInBand     # Jest unit/component tests
+npm run test:server         # Node API/auth/session integration tests
+npm run typecheck:server    # Backend TypeScript check
 npx expo-doctor             # diagnose dependency and config issues
 npx expo install --fix      # fix incompatible package versions
 ```

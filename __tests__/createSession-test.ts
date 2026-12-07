@@ -23,6 +23,13 @@ describe('create session utilities', () => {
     });
   });
 
+  test('rejects values that exceed backend field limits', () => {
+    expect(validateCreateSession('a'.repeat(201), 'b'.repeat(5001))).toEqual({
+      topic: 'Topik maksimal 200 karakter.',
+      objectives: 'Tujuan belajar maksimal 5000 karakter.',
+    });
+  });
+
   test('deduplicates cached PDF copies by name and size without mutating input', () => {
     const current = [document('materi.pdf', 100, 'cache://first')];
     const incoming = [

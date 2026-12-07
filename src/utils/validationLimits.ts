@@ -1,0 +1,3 @@
+export const MAX_TOPIC_LENGTH = 200;
+export const MAX_OBJECTIVES_LENGTH = 5000;
+export const MAX_CHAT_MESSAGE_LENGTH = 20000;

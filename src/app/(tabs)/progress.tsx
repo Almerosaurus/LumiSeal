@@ -8,6 +8,7 @@ import {
   ScoreBar,
   ScreenContainer,
   SectionHeader,
+  SyncNotice,
 } from '@/components/ui';
 import {
   selectAverageScore,
@@ -19,6 +20,7 @@ import {
   selectTotalCompleted,
   useLearningStore,
 } from '@/store/useLearningStore';
+import { useAuthStore } from '@/store/useAuthStore';
 import { colors, radius, spacing, typography } from '@/theme';
 
 const TREND_BAR_MAX_HEIGHT = spacing.xxl * 2;
@@ -28,9 +30,16 @@ export default function ProgressScreen() {
   const sessions = useLearningStore((state) => state.sessions);
   const isLoading = useLearningStore((state) => state.isLoading);
   const error = useLearningStore((state) => state.error);
-  const clearError = useLearningStore((state) => state.clearError);
+  const pendingCount = useLearningStore(
+    (state) => state.pendingSyncSessionIds.length
+  );
+  const hydrateUserData = useLearningStore((state) => state.hydrateUserData);
+  const user = useAuthStore((state) => state.user);
+  const retrySync = () => {
+    if (user) void hydrateUserData(user);
+  };
 
-  if (isLoading) {
+  if (isLoading && sessions.length === 0) {
     return (
       <ScreenContainer>
         <LoadingState message="Memuat progres belajar..." />
@@ -38,10 +47,10 @@ export default function ProgressScreen() {
     );
   }
 
-  if (error) {
+  if (error && sessions.length === 0) {
     return (
       <ScreenContainer>
-        <ErrorState message={error} onRetry={clearError} />
+        <ErrorState message={error} onRetry={retrySync} />
       </ScreenContainer>
     );
   }
@@ -57,6 +66,12 @@ export default function ProgressScreen() {
   if (completed.length === 0) {
     return (
       <ScreenContainer scroll contentContainerStyle={styles.content}>
+        <SyncNotice
+          message={error}
+          pendingCount={pendingCount}
+          isSyncing={isLoading}
+          onRetry={user ? retrySync : undefined}
+        />
         <SectionHeader
           title="Progres Belajar"
           subtitle="Riwayat sesi dan perkembangan kualitas penjelasanmu"
@@ -75,6 +90,12 @@ export default function ProgressScreen() {
 
   return (
     <ScreenContainer scroll contentContainerStyle={styles.content}>
+      <SyncNotice
+        message={error}
+        pendingCount={pendingCount}
+        isSyncing={isLoading}
+        onRetry={user ? retrySync : undefined}
+      />
       <SectionHeader
         title="Progres Belajar"
         subtitle="Perkembangan kualitas penjelasanmu dari waktu ke waktu"

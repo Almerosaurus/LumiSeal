@@ -1,10 +1,53 @@
-import { useLearningStore } from '@/store/useLearningStore';
-import { makeAssessment, makeUserMessage } from '../test-utils/fixtures';
+import { ApiError } from '@/services/apiClient';
+import { getProfile } from '@/services/authService';
+import { listSessions, upsertSession } from '@/services/sessionService';
+import { EMPTY_PROFILE, useLearningStore } from '@/store/useLearningStore';
+import type { AuthUser, LearningSession } from '@/types';
+import {
+  makeAssessment,
+  makeSession,
+  makeUserMessage,
+} from '../test-utils/fixtures';
+
+jest.mock('@/services/authService', () => ({
+  getProfile: jest.fn(),
+  updateProfile: jest.fn(),
+}));
+
+jest.mock('@/services/sessionService', () => ({
+  listSessions: jest.fn(),
+  upsertSession: jest.fn(),
+}));
+
+const mockedListSessions = listSessions as jest.MockedFunction<typeof listSessions>;
+const mockedUpsertSession = upsertSession as jest.MockedFunction<typeof upsertSession>;
+const mockedGetProfile = getProfile as jest.MockedFunction<typeof getProfile>;
+
+const user: AuthUser = {
+  id: 'user-1',
+  email: 'user@example.com',
+  name: 'Pengajar Satu',
+  role: 'Pelajar',
+  bio: 'Bio pengajar',
+};
 
 describe('learning store', () => {
   beforeEach(() => {
+    mockedListSessions.mockReset();
+    mockedUpsertSession.mockReset();
+    mockedGetProfile.mockReset();
+    mockedListSessions.mockResolvedValue([]);
+    mockedUpsertSession.mockImplementation(async (session) => ({
+      ...session,
+      updatedAt: '2026-12-06T00:00:00.000Z',
+    }));
+    mockedGetProfile.mockResolvedValue({ profile: user });
     useLearningStore.setState({
+      profile: EMPTY_PROFILE,
       sessions: [],
+      dataOwnerId: null,
+      pendingSyncSessionIds: [],
+      lastSyncedAt: null,
       activeSessionId: null,
       isStudentTyping: false,
       isLoading: false,
@@ -12,7 +55,7 @@ describe('learning store', () => {
     });
   });
 
-  test('creates a trimmed active session and makes it current', () => {
+  test('creates a trimmed active session and queues it for synchronization', () => {
     const id = useLearningStore.getState().createSession({
       topic: '  Rekursi  ',
       objectives: '  Menjelaskan base case dan recursive case.  ',
@@ -30,6 +73,7 @@ describe('learning store', () => {
       status: 'active',
       messages: [],
     });
+    expect(state.pendingSyncSessionIds).toContain(id);
   });
 
   test('adds a message only to the selected session', () => {
@@ -73,5 +117,128 @@ describe('learning store', () => {
     expect(state.sessions[0].status).toBe('completed');
     expect(state.sessions[0].assessment).toEqual(assessment);
     expect(state.sessions[0].completedAt).toEqual(expect.any(String));
+    expect(state.pendingSyncSessionIds).toContain(id);
+  });
+
+  test('synchronizes a session and clears its pending flag', async () => {
+    const id = useLearningStore.getState().createSession({
+      topic: 'Fotosintesis',
+      objectives: 'Memahami proses fotosintesis',
+      difficulty: 'Beginner',
+      documents: [
+        { id: 'doc-1', name: 'materi.pdf', size: 100, uri: 'file://cache/materi.pdf' },
+      ],
+    });
+
+    await expect(useLearningStore.getState().syncSession(id)).resolves.toBe(true);
+
+    expect(mockedUpsertSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id })
+    );
+    expect(useLearningStore.getState().pendingSyncSessionIds).not.toContain(id);
+    expect(useLearningStore.getState().lastSyncedAt).toEqual(expect.any(String));
+  });
+
+  test('keeps changes made during an in-flight request pending for the next sync', async () => {
+    let notifyStarted!: () => void;
+    let finishSync!: (session: LearningSession) => void;
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    mockedUpsertSession.mockImplementation(
+      (session) =>
+        new Promise<LearningSession>((resolve) => {
+          finishSync = resolve;
+          notifyStarted();
+        })
+    );
+    const id = useLearningStore.getState().createSession({
+      topic: 'Fotosintesis',
+      objectives: 'Memahami proses fotosintesis',
+      difficulty: 'Beginner',
+      documents: [],
+    });
+
+    const request = useLearningStore.getState().syncSession(id);
+    await started;
+    useLearningStore.getState().addMessage(
+      id,
+      makeUserMessage('Pesan baru saat request berjalan.')
+    );
+    finishSync(makeSession({ id }));
+
+    await expect(request).resolves.toBe(true);
+    expect(useLearningStore.getState().pendingSyncSessionIds).toContain(id);
+  });
+
+  test('keeps offline changes pending when synchronization fails', async () => {
+    mockedUpsertSession.mockRejectedValue(new ApiError('network', 'Offline'));
+    const id = useLearningStore.getState().createSession({
+      topic: 'Fotosintesis',
+      objectives: 'Memahami proses fotosintesis',
+      difficulty: 'Beginner',
+      documents: [],
+    });
+
+    await expect(useLearningStore.getState().syncSession(id)).resolves.toBe(false);
+    expect(useLearningStore.getState().pendingSyncSessionIds).toContain(id);
+    expect(useLearningStore.getState().error).toContain('tersimpan di perangkat');
+  });
+
+  test('hydrates real server data and preserves still-pending local sessions', async () => {
+    const localId = useLearningStore.getState().createSession({
+      topic: 'Sesi lokal',
+      objectives: 'Menyimpan sesi lokal',
+      difficulty: 'Beginner',
+      documents: [],
+    });
+    const remote = makeSession({ id: 'remote-session', topic: 'Sesi server' });
+    mockedUpsertSession.mockRejectedValue(new ApiError('network', 'Offline'));
+    mockedListSessions.mockResolvedValue([remote]);
+
+    await expect(useLearningStore.getState().hydrateUserData(user)).resolves.toBe(true);
+
+    expect(useLearningStore.getState().profile).toEqual(user);
+    expect(useLearningStore.getState().sessions.map((session) => session.id)).toEqual(
+      expect.arrayContaining([localId, 'remote-session'])
+    );
+    expect(useLearningStore.getState().sessions).toHaveLength(2);
+  });
+
+  test('does not mix cached data between account owners', async () => {
+    useLearningStore.setState({
+      dataOwnerId: 'another-user',
+      sessions: [makeSession({ id: 'private-other-user' })],
+    });
+
+    await useLearningStore.getState().hydrateUserData(user);
+
+    expect(useLearningStore.getState().sessions).toEqual([]);
+    expect(useLearningStore.getState().dataOwnerId).toBe(user.id);
+  });
+
+  test('stale hydration cannot restore data after logout', async () => {
+    let notifyStarted!: () => void;
+    let finishRequest!: (sessions: LearningSession[]) => void;
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    mockedListSessions.mockImplementation(
+      () =>
+        new Promise<LearningSession[]>((resolve) => {
+          finishRequest = resolve;
+          notifyStarted();
+        })
+    );
+
+    const hydration = useLearningStore.getState().hydrateUserData(user);
+    await started;
+    useLearningStore.getState().resetUserData();
+    finishRequest([makeSession({ id: 'stale-private-session' })]);
+
+    await expect(hydration).resolves.toBe(false);
+    expect(useLearningStore.getState().sessions).toEqual([]);
+    expect(useLearningStore.getState().dataOwnerId).toBeNull();
+    expect(useLearningStore.getState().isLoading).toBe(false);
   });
 });

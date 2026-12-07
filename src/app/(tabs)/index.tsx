@@ -9,8 +9,10 @@ import {
   Mascot,
   ScreenContainer,
   SectionHeader,
+  SyncNotice,
 } from '@/components/ui';
 import { useLearningStore } from '@/store/useLearningStore';
+import { useAuthStore } from '@/store/useAuthStore';
 import { colors, radius, spacing, typography } from '@/theme';
 import type { LearningSession } from '@/types';
 
@@ -26,9 +28,16 @@ export default function HomeScreen() {
   const sessions = useLearningStore((state) => state.sessions);
   const isLoading = useLearningStore((state) => state.isLoading);
   const error = useLearningStore((state) => state.error);
-  const clearError = useLearningStore((state) => state.clearError);
+  const pendingCount = useLearningStore(
+    (state) => state.pendingSyncSessionIds.length
+  );
+  const hydrateUserData = useLearningStore((state) => state.hydrateUserData);
+  const user = useAuthStore((state) => state.user);
+  const retrySync = () => {
+    if (user) void hydrateUserData(user);
+  };
 
-  if (isLoading) {
+  if (isLoading && sessions.length === 0) {
     return (
       <ScreenContainer>
         <LoadingState message="Memuat ringkasan belajar..." />
@@ -36,10 +45,10 @@ export default function HomeScreen() {
     );
   }
 
-  if (error) {
+  if (error && sessions.length === 0) {
     return (
       <ScreenContainer>
-        <ErrorState message={error} onRetry={clearError} />
+        <ErrorState message={error} onRetry={retrySync} />
       </ScreenContainer>
     );
   }
@@ -77,6 +86,12 @@ export default function HomeScreen() {
 
   return (
     <ScreenContainer scroll contentContainerStyle={styles.content}>
+      <SyncNotice
+        message={error}
+        pendingCount={pendingCount}
+        isSyncing={isLoading}
+        onRetry={user ? retrySync : undefined}
+      />
       <AppCard style={styles.welcomeCard}>
         <View style={styles.welcomeRow}>
           <Mascot size="md" />

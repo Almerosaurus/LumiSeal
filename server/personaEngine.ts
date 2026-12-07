@@ -4,7 +4,7 @@ import type {
   LearningSession,
   ReplyType,
   StudentReply,
-} from '../src/types/index.ts';
+} from './types.ts';
 
 const EXAMPLE_KEYWORDS = [
   'contoh',
@@ -83,7 +83,7 @@ function clampScore(value: number): number {
 }
 
 async function tryGeminiReply(
-  session: LearningSession,
+  session: Pick<LearningSession, 'topic' | 'objectives' | 'difficulty'>,
   messages: ChatMessage[]
 ): Promise<StudentReply | null> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -136,7 +136,7 @@ async function tryGeminiReply(
 }
 
 export async function generateStudentReply(
-  session: LearningSession,
+  session: Pick<LearningSession, 'topic' | 'objectives' | 'difficulty'>,
   messages: ChatMessage[]
 ): Promise<StudentReply> {
   const llmReply = await tryGeminiReply(session, messages);
@@ -160,7 +160,7 @@ export async function generateStudentReply(
 }
 
 export async function evaluateTranscript(
-  session: LearningSession,
+  session: Pick<LearningSession, 'topic' | 'objectives' | 'difficulty'>,
   messages: ChatMessage[]
 ): Promise<Assessment> {
   const userMessages = messages.filter((m) => m.sender === 'user');

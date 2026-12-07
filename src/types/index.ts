@@ -11,7 +11,8 @@ export interface PdfDocument {
   id: string;
   name: string;
   size?: number;
-  uri: string;
+  /** Device-local URI. It is omitted from server-synced documents. */
+  uri?: string;
 }
 
 export interface ChatMessage {
@@ -49,6 +50,7 @@ export interface LearningSession {
   messages: ChatMessage[];
   status: SessionStatus;
   createdAt: string;
+  updatedAt?: string;
   completedAt?: string;
   assessment?: Assessment;
 }
@@ -61,7 +63,29 @@ export interface CreateSessionInput {
 }
 
 export interface UserProfile {
+  id: string;
+  email: string;
   name: string;
   role: string;
   bio: string;
+}
+
+export type AuthUser = UserProfile;
+
+export interface AuthTokens {
+  accessToken: string;
+  refreshToken: string;
+}
+
+export interface AuthResponse {
+  user: AuthUser;
+  tokens: AuthTokens;
+}
+
+export interface SessionRequest {
+  session: Pick<
+    LearningSession,
+    'id' | 'topic' | 'objectives' | 'difficulty'
+  >;
+  messages: ChatMessage[];
 }

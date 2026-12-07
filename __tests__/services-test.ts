@@ -1,19 +1,95 @@
+import { ApiError, postJson } from '@/services/apiClient';
 import { AssessmentService } from '@/services/assessmentService';
 import { StudentService } from '@/services/studentService';
-import { makeSession, makeUserMessage } from '../test-utils/fixtures';
+import {
+  makeAssessment,
+  makeSession,
+  makeUserMessage,
+} from '../test-utils/fixtures';
+
+jest.mock('@/services/apiClient', () => ({
+  ...jest.requireActual('@/services/apiClient'),
+  postJson: jest.fn(),
+}));
+
+const mockedPostJson = postJson as jest.MockedFunction<typeof postJson>;
 
 async function resolveAfterDelay<T>(promise: Promise<T>): Promise<T> {
   await jest.advanceTimersByTimeAsync(2_000);
   return promise;
 }
 
-describe('prototype services', () => {
+describe('student and assessment services', () => {
   beforeEach(() => {
     jest.useFakeTimers();
+    mockedPostJson.mockReset();
+    mockedPostJson.mockRejectedValue(new ApiError('network', 'Offline'));
   });
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  test('uses a validated production student reply and sends only the API DTO', async () => {
+    const session = makeSession();
+    mockedPostJson.mockResolvedValue({
+      text: 'Boleh beri contoh?',
+      replyType: 'ask-example',
+    });
+
+    const reply = await StudentService.reply(session, []);
+
+    expect(reply).toEqual({
+      text: 'Boleh beri contoh?',
+      replyType: 'ask-example',
+    });
+    expect(mockedPostJson).toHaveBeenCalledWith(
+      '/student/reply',
+      {
+        session: {
+          id: session.id,
+          topic: session.topic,
+          objectives: session.objectives,
+          difficulty: session.difficulty,
+        },
+        messages: [],
+      },
+      { validate: expect.any(Function) }
+    );
+  });
+
+  test('uses a validated production assessment', async () => {
+    const assessment = makeAssessment(91);
+    mockedPostJson.mockResolvedValue(assessment);
+
+    await expect(
+      AssessmentService.evaluate(makeSession(), [])
+    ).resolves.toEqual(assessment);
+    expect(mockedPostJson).toHaveBeenCalledWith(
+      '/assessment/evaluate',
+      expect.any(Object),
+      { validate: expect.any(Function) }
+    );
+  });
+
+  test('does not hide client or auth errors behind local fallback', async () => {
+    mockedPostJson.mockRejectedValue(
+      new ApiError('http', 'Payload tidak valid', 400)
+    );
+
+    await expect(StudentService.reply(makeSession(), [])).rejects.toMatchObject({
+      kind: 'http',
+      status: 400,
+    });
+  });
+
+  test('reports when network fallback is used', async () => {
+    const onFallback = jest.fn();
+    const promise = StudentService.reply(makeSession(), [], onFallback);
+    await resolveAfterDelay(promise);
+    expect(onFallback).toHaveBeenCalledWith(
+      expect.stringContaining('Respons lokal digunakan')
+    );
   });
 
   test('student starts with a topic-specific clarification', async () => {

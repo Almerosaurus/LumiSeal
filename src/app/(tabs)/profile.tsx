@@ -1,15 +1,21 @@
 import { StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import {
+  AppButton,
   AppCard,
   Mascot,
   ScreenContainer,
   SectionHeader,
 } from '@/components/ui';
 import { useLearningStore } from '@/store/useLearningStore';
+import { useAuthStore } from '@/store/useAuthStore';
 import { colors, spacing, typography } from '@/theme';
 
 export default function ProfileScreen() {
+  const router = useRouter();
   const profile = useLearningStore((state) => state.profile);
+  const signOut = useAuthStore((state) => state.signOut);
+  const isSubmitting = useAuthStore((state) => state.isSubmitting);
   const sessions = useLearningStore((state) => state.sessions);
   const completedCount = sessions.filter(
     (s) => s.status === 'completed'
@@ -22,8 +28,9 @@ export default function ProfileScreen() {
       <AppCard style={styles.profileCard}>
         <Mascot size="lg" />
         <Text style={styles.name}>{profile.name}</Text>
+        <Text style={styles.email}>{profile.email}</Text>
         <Text style={styles.role}>{profile.role}</Text>
-        <Text style={styles.bio}>{profile.bio}</Text>
+        <Text style={styles.bio}>{profile.bio || 'Belum ada bio.'}</Text>
       </AppCard>
 
       <AppCard style={styles.summaryCard}>
@@ -37,6 +44,18 @@ export default function ProfileScreen() {
           <Text style={styles.rowValue}>{completedCount}</Text>
         </View>
       </AppCard>
+
+      <AppButton
+        label="Logout"
+        icon="logout"
+        variant="outline"
+        loading={isSubmitting}
+        disabled={isSubmitting}
+        onPress={async () => {
+          await signOut();
+          router.replace('/login');
+        }}
+      />
     </ScreenContainer>
   );
 }
@@ -54,6 +73,10 @@ const styles = StyleSheet.create({
     ...typography.headline,
     color: colors.text,
     marginTop: spacing.xs,
+  },
+  email: {
+    ...typography.body,
+    color: colors.textSecondary,
   },
   role: {
     ...typography.label,

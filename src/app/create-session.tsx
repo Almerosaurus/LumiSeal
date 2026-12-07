@@ -20,6 +20,10 @@ import { useLearningStore } from '@/store/useLearningStore';
 import { colors, layout, radius, spacing, typography } from '@/theme';
 import type { Difficulty, PdfDocument } from '@/types';
 import {
+  MAX_OBJECTIVES_LENGTH,
+  MAX_TOPIC_LENGTH,
+} from '@/utils/validationLimits';
+import {
   formatBytes,
   mergeUniqueDocuments,
   validateCreateSession,
@@ -35,12 +39,14 @@ const DIFFICULTIES: { value: Difficulty; label: string }[] = [
 export default function CreateSessionScreen() {
   const router = useRouter();
   const createSession = useLearningStore((state) => state.createSession);
+  const syncSession = useLearningStore((state) => state.syncSession);
 
   const [topic, setTopic] = useState('');
   const [objectives, setObjectives] = useState('');
   const [difficulty, setDifficulty] = useState<Difficulty>('Beginner');
   const [documents, setDocuments] = useState<PdfDocument[]>([]);
   const [errors, setErrors] = useState<FormErrors>({});
+  const [isStarting, setIsStarting] = useState(false);
 
   const handlePickDocuments = async () => {
     setErrors((prev) => ({ ...prev, picker: undefined }));
@@ -81,20 +87,27 @@ export default function CreateSessionScreen() {
     return Object.keys(nextErrors).length === 0;
   };
 
-  const handleStart = () => {
+  const handleStart = async () => {
     if (!validate()) return;
 
-    const sessionId = createSession({
-      topic,
-      objectives,
-      difficulty,
-      documents,
-    });
-
-    router.replace({
-      pathname: '/chat',
-      params: { sessionId },
-    });
+    setIsStarting(true);
+    try {
+      const sessionId = createSession({
+        topic,
+        objectives,
+        difficulty,
+        documents,
+      });
+      await syncSession(sessionId);
+      router.replace({
+        pathname: '/chat',
+        params: { sessionId },
+      });
+    } catch {
+      // An authentication failure is handled by the root protected-route guard.
+    } finally {
+      setIsStarting(false);
+    }
   };
 
   return (
@@ -123,6 +136,7 @@ export default function CreateSessionScreen() {
               mode="outlined"
               placeholder="Contoh: Fotosintesis pada Tumbuhan"
               value={topic}
+              maxLength={MAX_TOPIC_LENGTH}
               onChangeText={(text) => {
                 setTopic(text);
                 if (errors.topic) setErrors((e) => ({ ...e, topic: undefined }));
@@ -146,6 +160,7 @@ export default function CreateSessionScreen() {
               textAlignVertical="top"
               placeholder="Apa yang ingin Lumi pahami di akhir sesi ini?"
               value={objectives}
+              maxLength={MAX_OBJECTIVES_LENGTH}
               onChangeText={(text) => {
                 setObjectives(text);
                 if (errors.objectives) {
@@ -239,6 +254,8 @@ export default function CreateSessionScreen() {
         <AppButton
           label="Mulai Mengajar Lumi"
           icon="play-circle-outline"
+          loading={isStarting}
+          disabled={isStarting}
           onPress={handleStart}
         />
       </ScreenContainer>

@@ -1,8 +1,17 @@
 import type { Assessment, ChatMessage, LearningSession } from '@/types';
-import { postJson } from './apiClient';
+import {
+  postJson,
+  shouldUseLocalFallback,
+  toSessionRequest,
+} from './apiClient';
+import { parseAssessment } from './validators';
 
 export interface IAssessmentService {
-  evaluate(session: LearningSession, messages: ChatMessage[]): Promise<Assessment>;
+  evaluate(
+    session: LearningSession,
+    messages: ChatMessage[],
+    onFallback?: (message: string) => void
+  ): Promise<Assessment>;
 }
 
 const EXAMPLE_KEYWORDS = [
@@ -130,14 +139,20 @@ async function localFallbackEvaluate(
 export const AssessmentService: IAssessmentService = {
   async evaluate(
     session: LearningSession,
-    messages: ChatMessage[]
+    messages: ChatMessage[],
+    onFallback?: (message: string) => void
   ): Promise<Assessment> {
     try {
-      return await postJson<Assessment>('/assessment/evaluate', {
-        session,
-        messages,
-      });
-    } catch {
+      return await postJson<Assessment>(
+        '/assessment/evaluate',
+        toSessionRequest(session, messages),
+        { validate: parseAssessment }
+      );
+    } catch (error) {
+      if (!shouldUseLocalFallback(error)) throw error;
+      onFallback?.(
+        'API penilaian tidak tersedia. Penilaian lokal digunakan dan sesi akan disinkronkan kembali.'
+      );
       return localFallbackEvaluate(session, messages);
     }
   },

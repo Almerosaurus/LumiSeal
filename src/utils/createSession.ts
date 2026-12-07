@@ -1,4 +1,8 @@
 import type { PdfDocument } from '@/types';
+import {
+  MAX_OBJECTIVES_LENGTH,
+  MAX_TOPIC_LENGTH,
+} from './validationLimits';
 
 export interface CreateSessionFormErrors {
   topic?: string;
@@ -44,9 +48,13 @@ export function validateCreateSession(
   const errors: CreateSessionFormErrors = {};
   if (topic.trim().length < 3) {
     errors.topic = 'Topik minimal 3 karakter.';
+  } else if (topic.trim().length > MAX_TOPIC_LENGTH) {
+    errors.topic = `Topik maksimal ${MAX_TOPIC_LENGTH} karakter.`;
   }
   if (objectives.trim().length < 8) {
     errors.objectives = 'Tujuan belajar minimal 8 karakter.';
+  } else if (objectives.trim().length > MAX_OBJECTIVES_LENGTH) {
+    errors.objectives = `Tujuan belajar maksimal ${MAX_OBJECTIVES_LENGTH} karakter.`;
   }
   return errors;
 }

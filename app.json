@@ -3,14 +3,22 @@
     "name": "LumiSeal",
     "slug": "LumiSeal",
     "version": "1.0.0",
+    "description": "Belajar dengan mengajari Lumi melalui percakapan dan penilaian.",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "lumiseal",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "bundleIdentifier": "site.stei.lumiseal",
+      "buildNumber": "1",
+      "icon": "./assets/expo.icon",
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "android": {
+      "package": "site.stei.lumiseal",
+      "versionCode": 1,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
@@ -26,6 +34,12 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": true
+        }
+      ],
       [
         "expo-splash-screen",
         {

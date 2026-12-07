@@ -1,5 +1,10 @@
 import type { ChatMessage, LearningSession, ReplyType, StudentReply } from '@/types';
-import { postJson } from './apiClient';
+import {
+  postJson,
+  shouldUseLocalFallback,
+  toSessionRequest,
+} from './apiClient';
+import { parseStudentReply } from './validators';
 
 const EXAMPLE_KEYWORDS = [
   'contoh',
@@ -120,14 +125,20 @@ async function localFallbackReply(
 export const StudentService = {
   async reply(
     session: LearningSession,
-    messages: ChatMessage[]
+    messages: ChatMessage[],
+    onFallback?: (message: string) => void
   ): Promise<StudentReply> {
     try {
-      return await postJson<StudentReply>('/student/reply', {
-        session,
-        messages,
-      });
-    } catch {
+      return await postJson<StudentReply>(
+        '/student/reply',
+        toSessionRequest(session, messages),
+        { validate: parseStudentReply }
+      );
+    } catch (error) {
+      if (!shouldUseLocalFallback(error)) throw error;
+      onFallback?.(
+        'API LumiSeal tidak tersedia. Respons lokal digunakan dan perubahan akan disinkronkan kembali.'
+      );
       return localFallbackReply(session, messages);
     }
   },

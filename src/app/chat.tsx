@@ -21,6 +21,7 @@ import { useLearningStore } from '@/store/useLearningStore';
 import { colors, layout, radius, spacing, typography } from '@/theme';
 import type { ChatMessage } from '@/types';
 import { createId } from '@/utils/id';
+import { MAX_CHAT_MESSAGE_LENGTH } from '@/utils/validationLimits';
 
 export default function TeachingChatScreen() {
   const router = useRouter();
@@ -34,6 +35,7 @@ export default function TeachingChatScreen() {
   const addMessage = useLearningStore((state) => state.addMessage);
   const setStudentTyping = useLearningStore((state) => state.setStudentTyping);
   const completeSession = useLearningStore((state) => state.completeSession);
+  const syncSession = useLearningStore((state) => state.syncSession);
 
   const [inputText, setInputText] = useState('');
   const [confirmVisible, setConfirmVisible] = useState(false);
@@ -41,24 +43,27 @@ export default function TeachingChatScreen() {
   const [chatError, setChatError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!session || session.messages.length > 0 || isStudentTyping) {
+    const currentSession = useLearningStore
+      .getState()
+      .sessions.find((item) => item.id === sessionId);
+    if (!currentSession || currentSession.messages.length > 0) {
       return;
     }
 
     let cancelled = false;
     setStudentTyping(true);
 
-    StudentService.reply(session, [])
+    StudentService.reply(currentSession, [], setChatError)
       .then((reply) => {
         if (cancelled) return;
-        setChatError(null);
-        addMessage(session.id, {
+        addMessage(currentSession.id, {
           id: createId('msg'),
           sender: 'student',
           text: reply.text,
           replyType: reply.replyType,
           createdAt: new Date().toISOString(),
         });
+        void syncSession(currentSession.id).catch(() => undefined);
       })
       .catch(() => {
         if (!cancelled) {
@@ -71,8 +76,9 @@ export default function TeachingChatScreen() {
 
     return () => {
       cancelled = true;
+      setStudentTyping(false);
     };
-  }, [session, isStudentTyping, addMessage, setStudentTyping]);
+  }, [sessionId, addMessage, setStudentTyping, syncSession]);
 
   useEffect(() => {
     if (session && session.messages.length > 0) {
@@ -95,6 +101,12 @@ export default function TeachingChatScreen() {
 
   const handleSend = async () => {
     const trimmed = inputText.trim();
+    if (trimmed.length > MAX_CHAT_MESSAGE_LENGTH) {
+      setChatError(
+        `Pesan maksimal ${MAX_CHAT_MESSAGE_LENGTH} karakter. Persingkat penjelasan sebelum mengirim.`
+      );
+      return;
+    }
     if (!trimmed || isStudentTyping) return;
 
     const userMessage: ChatMessage = {
@@ -106,12 +118,17 @@ export default function TeachingChatScreen() {
 
     const updatedMessages = [...session.messages, userMessage];
     addMessage(session.id, userMessage);
+    void syncSession(session.id).catch(() => undefined);
     setInputText('');
     setChatError(null);
     setStudentTyping(true);
 
     try {
-      const reply = await StudentService.reply(session, updatedMessages);
+      const reply = await StudentService.reply(
+        session,
+        updatedMessages,
+        setChatError
+      );
       addMessage(session.id, {
         id: createId('msg'),
         sender: 'student',
@@ -119,6 +136,7 @@ export default function TeachingChatScreen() {
         replyType: reply.replyType,
         createdAt: new Date().toISOString(),
       });
+      void syncSession(session.id).catch(() => undefined);
     } catch {
       setChatError('Gagal mendapatkan balasan Lumi. Coba kirim ulang.');
     } finally {
@@ -132,9 +150,11 @@ export default function TeachingChatScreen() {
     try {
       const assessment = await AssessmentService.evaluate(
         session,
-        session.messages
+        session.messages,
+        setChatError
       );
       completeSession(session.id, assessment);
+      await syncSession(session.id);
       setConfirmVisible(false);
       router.replace({
         pathname: '/assessment',
@@ -246,6 +266,7 @@ export default function TeachingChatScreen() {
             placeholder="Jelaskan dengan bahasamu sendiri..."
             value={inputText}
             onChangeText={setInputText}
+            maxLength={MAX_CHAT_MESSAGE_LENGTH}
             multiline
             textAlignVertical="top"
             style={styles.input}

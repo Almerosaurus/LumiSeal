@@ -1,35 +1,53 @@
-import { fireEvent, render } from '@testing-library/react-native';
+import { render } from '@testing-library/react-native';
 import { PaperProvider } from 'react-native-paper';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import WelcomeScreen from '@/app/index';
+import EntryScreen from '@/app/index';
+import { useAuthStore } from '@/store/useAuthStore';
 
-const mockReplace = jest.fn();
+const mockRedirect = jest.fn();
 
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ replace: mockReplace }),
+  Redirect: ({ href }: { href: string }) => {
+    mockRedirect(href);
+    return null;
+  },
 }));
 
-describe('WelcomeScreen', () => {
+async function renderEntry() {
+  return render(
+    <SafeAreaProvider
+      initialMetrics={{
+        frame: { x: 0, y: 0, width: 360, height: 640 },
+        insets: { top: 0, left: 0, right: 0, bottom: 0 },
+      }}>
+      <PaperProvider>
+        <EntryScreen />
+      </PaperProvider>
+    </SafeAreaProvider>
+  );
+}
+
+describe('EntryScreen', () => {
   beforeEach(() => {
-    mockReplace.mockClear();
+    mockRedirect.mockClear();
+    useAuthStore.setState({ status: 'restoring', error: null });
   });
 
-  test('shows the product introduction and enters the main tabs', async () => {
-    const screen = await render(
-      <SafeAreaProvider
-        initialMetrics={{
-          frame: { x: 0, y: 0, width: 360, height: 640 },
-          insets: { top: 0, left: 0, right: 0, bottom: 0 },
-        }}>
-        <PaperProvider>
-          <WelcomeScreen />
-        </PaperProvider>
-      </SafeAreaProvider>
-    );
+  test('shows restoration loading', async () => {
+    const screen = await renderEntry();
+    expect(screen.getByText('Memulihkan sesi LumiSeal...')).toBeTruthy();
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
 
-    expect(screen.getByText('LumiSeal')).toBeTruthy();
-    await fireEvent.press(screen.getByText('Mulai Belajar'));
+  test('redirects signed-out users to login', async () => {
+    useAuthStore.setState({ status: 'signedOut' });
+    await renderEntry();
+    expect(mockRedirect).toHaveBeenCalledWith('/login');
+  });
 
-    expect(mockReplace).toHaveBeenCalledWith('/(tabs)');
+  test('redirects signed-in users to main tabs', async () => {
+    useAuthStore.setState({ status: 'signedIn' });
+    await renderEntry();
+    expect(mockRedirect).toHaveBeenCalledWith('/(tabs)');
   });
 });

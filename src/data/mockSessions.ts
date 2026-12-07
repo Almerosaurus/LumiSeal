@@ -1,6 +1,8 @@
 import type { LearningSession, UserProfile } from '@/types';
 
 export const DEFAULT_PROFILE: UserProfile = {
+  id: 'demo-user',
+  email: 'demo@lumiseal.local',
   name: 'Pengajar Muda',
   role: 'Pembelajar Aktif',
   bio: 'Belajar lebih dalam dengan cara menjelaskan konsep kepada Lumi.',
