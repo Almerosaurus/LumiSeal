@@ -8,6 +8,15 @@ const DEFAULT_DATA_FILE = fileURLToPath(
   new URL('./data/lumiseal.json', import.meta.url)
 );
 
+/** Resolves the persistent JSON store path, ignoring blank env strings. */
+export function resolveDataFilePath(
+  filePath?: string,
+  envValue: string | undefined = process.env.LUMISEAL_DATA_FILE
+): string {
+  const configuredPath = filePath?.trim() || envValue?.trim();
+  return resolve(configuredPath || DEFAULT_DATA_FILE);
+}
+
 function emptyDatabase(): Database {
   return {
     version: 1,
@@ -25,9 +34,7 @@ export class JsonStore {
   private queue: Promise<void> = Promise.resolve();
 
   constructor(filePath?: string) {
-    this.filePath = resolve(
-      filePath ?? process.env.LUMISEAL_DATA_FILE ?? DEFAULT_DATA_FILE
-    );
+    this.filePath = resolveDataFilePath(filePath);
   }
 
   async read<T>(reader: (data: Database) => T): Promise<T> {

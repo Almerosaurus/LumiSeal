@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, test } from 'node:test';
 import { createServer } from '../index.ts';
+import { resolveDataFilePath } from '../store.ts';
 import type { AuthUser, LearningSession, Tokens } from '../types.ts';
 
 interface AuthResult {
@@ -519,4 +520,90 @@ test('existing health, docs, student, assessment, and OpenAPI routes remain avai
   ]) {
     assert.equal(Number.isFinite(assessment.body[key]), true);
   }
+});
+
+test('profile and session routes reject unauthenticated or invalid bearer requests', async () => {
+  const session = sessionFixture('auth-guard-session');
+  const checks = [
+    request('/profile'),
+    request('/api/profile'),
+    request('/profile', {
+      method: 'PATCH',
+      body: { name: 'No Auth' },
+    }),
+    request('/profile', {
+      headers: { Authorization: 'Bearer short' },
+    }),
+    request('/profile', {
+      headers: { Authorization: 'Bearer not-a-valid-access-token-123456' },
+    }),
+    request('/sessions'),
+    request('/api/sessions'),
+    request(`/sessions/${session.id}`),
+    request(`/sessions/${session.id}`, {
+      method: 'PUT',
+      body: { session },
+    }),
+  ];
+
+  const responses = await Promise.all(checks);
+  for (const response of responses) {
+    assert.equal(response.status, 401);
+    assert.equal(typeof response.body.error, 'string');
+  }
+});
+
+test('student reply and assessment endpoints reject invalid payloads with 400', async () => {
+  const validContext = {
+    id: 'ctx-invalid-check',
+    topic: 'Fotosintesis',
+    objectives: 'Menjelaskan peran cahaya dan klorofil.',
+    difficulty: 'Beginner',
+  };
+
+  const invalidRequests = [
+    request('/student/reply', { body: {} }),
+    request('/student/reply', { body: { session: validContext } }),
+    request('/student/reply', {
+      body: {
+        session: { ...validContext, difficulty: 'Expert' },
+        messages: [],
+      },
+    }),
+    request('/student/reply', {
+      body: {
+        session: validContext,
+        messages: [{ id: 'm1', sender: 'bot', text: 'hi', createdAt: '2026-12-01T10:00:00.000Z' }],
+      },
+    }),
+    request('/assessment/evaluate', { body: {} }),
+    request('/assessment/evaluate', {
+      body: {
+        session: { ...validContext, topic: '   ' },
+        messages: [],
+      },
+    }),
+    request('/assessment/evaluate', {
+      body: {
+        session: validContext,
+        messages: [{ id: 'm1', sender: 'user', text: 'test', createdAt: 'invalid-date' }],
+      },
+    }),
+  ];
+
+  const responses = await Promise.all(invalidRequests);
+  for (const response of responses) {
+    assert.equal(response.status, 400);
+    assert.equal(typeof response.body.error, 'string');
+  }
+});
+
+test('resolveDataFilePath ignores blank env values and preserves explicit paths', () => {
+  const defaultResolved = resolveDataFilePath(undefined, '');
+  const whitespaceResolved = resolveDataFilePath(undefined, '   ');
+  const explicitResolved = resolveDataFilePath(dataFile, '');
+
+  assert.match(defaultResolved, /[\\/]server[\\/]data[\\/]lumiseal\.json$/);
+  assert.equal(whitespaceResolved, defaultResolved);
+  assert.equal(explicitResolved, dataFile);
 });

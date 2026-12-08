@@ -27,8 +27,12 @@ import {
   validateToken,
 } from './validation.ts';
 
-const PORT = Number(process.env.PORT ?? 80);
-const HOST = process.env.HOST ?? '0.0.0.0';
+const parsedPort = Number(process.env.PORT?.trim() || 80);
+const PORT =
+  Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535
+    ? parsedPort
+    : 80;
+const HOST = process.env.HOST?.trim() || '0.0.0.0';
 const MAX_JSON_BYTES = 1_000_000;
 
 export interface ServerOptions {
@@ -403,4 +407,28 @@ if (isMain) {
     console.log(`[LumiSeal API] Health check: http://localhost:${PORT}/api/health`);
     console.log(`[LumiSeal API] Docs: http://localhost:${PORT}/api/docs`);
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[LumiSeal API] Menerima ${signal}, menutup server dengan aman...`);
+    const forceTimer = setTimeout(() => {
+      console.error('[LumiSeal API] Timeout penutupan server, keluar paksa.');
+      process.exit(1);
+    }, 5000);
+    forceTimer.unref();
+
+    server.close((err) => {
+      clearTimeout(forceTimer);
+      if (err) {
+        console.error('[LumiSeal API] Gagal menutup server:', err);
+        process.exit(1);
+      }
+      process.exit(0);
+    });
+  };
+
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
