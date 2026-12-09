@@ -11,7 +11,8 @@ LumiSeal adalah aplikasi mobile React Native/Expo untuk belajar dengan mengajari
 - Perubahan offline disimpan dalam cache perangkat dan antrean sinkronisasi. Data cache dibersihkan saat logout dan tidak dipakai lintas akun. Penolakan auth/401 membersihkan sesi; kegagalan jaringan sementara tidak menghapus cache.
 - Pemilihan beberapa PDF dan deduplikasi tersedia. Isi PDF belum diparsing/digunakan sebagai konteks; URI lokal tidak dikirim sebagai dokumen persisten.
 - Profile `preview` pada `eas.json` menyediakan APK, tetapi artefak APK belum dibangun.
-- Backend Open Host Service (`/api/v1/*`) dengan `X-API-Key`, kuota harian, manajemen key CLI/admin, dan webhook HMAC-SHA256 sudah tersedia untuk kelompok mitra (lihat `docs/PARTNER_API.md`). Integrasi LumiSeal mengonsumsi API kelompok lain masih dapat ditambahkan berikutnya.
+- Backend Open Host Service (`/api/v1/*`) dengan `X-API-Key`, kuota harian, manajemen key CLI/admin, dan webhook HMAC-SHA256 sudah tersedia untuk kelompok mitra (lihat [docs/PARTNER_API.md](docs/PARTNER_API.md)).
+- Integrasi outbound ke API kelompok **RUAS** (`https://github.com/Skyx59/ruas`, produksi `https://antislop.stei.fun/api`) tersedia pada repository melalui backend BFF proxy (`/api/integrations/ruas/*`) dengan timeout, cache bertingkat, validasi respons, fallback cache, preset studi kasus di layar Buat Sesi, dan pengiriman hasil sertifikasi pelapor di layar Penilaian (lihat [docs/RUAS_INTEGRATION.md](docs/RUAS_INTEGRATION.md)).
 
 ## Menjalankan aplikasi dan API lokal
 
@@ -126,6 +127,6 @@ Perintah tersebut memerlukan akun Expo/EAS dan kredensial build. Deploy backend 
 
 ## Pekerjaan eksternal yang tersisa
 
-1. Base URL/OpenAPI dan kredensial minimal dua API kelompok lain diperlukan untuk integrasi nyata dengan timeout/cache/fallback.
+1. Base URL/OpenAPI dan kredensial minimal satu API kelompok lain lagi (selain RUAS) masih diperlukan untuk memenuhi target dua integrasi keluar, serta API key `mitra` (`risk:read`) dari RUAS jika ingin mengaktifkan `/api/road-risks`.
 2. Pengujian fungsional pada perangkat fisik dan build APK melalui akun EAS masih perlu dilakukan.
 3. Parsing/retrieval isi PDF merupakan pekerjaan lanjutan di luar integrasi auth, API, dan persistensi saat ini.

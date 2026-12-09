@@ -23,6 +23,12 @@ import {
 } from './auth.ts';
 import { getSwaggerHtml, OPENAPI_SPEC } from './openApiSpec.ts';
 import { evaluateTranscript, generateStudentReply } from './personaEngine.ts';
+import {
+  createRuasClient,
+  RUAS_CERTIFICATION_KEY_CONCEPTS,
+  RuasHttpError,
+  type RuasClientConfig,
+} from './ruasClient.ts';
 import { JsonStore } from './store.ts';
 import type {
   ApiKeyRecord,
@@ -46,6 +52,8 @@ import {
   validatePartnerSessionCreate,
   validatePassword,
   validateProfilePatch,
+  validateRuasCertificationInput,
+  validateRuasCoordinates,
   validateSessionContext,
   validateToken,
 } from './validation.ts';
@@ -64,6 +72,8 @@ export interface ServerOptions {
   adminToken?: string;
   publicUrl?: string;
   webhookFetch?: typeof fetch;
+  ruasFetch?: typeof fetch;
+  ruasConfig?: Partial<RuasClientConfig>;
   now?: () => number;
 }
 
@@ -148,6 +158,11 @@ export function createServer(options: ServerOptions = {}): http.Server {
   const store = new JsonStore(options.dataFile);
   const now = options.now ?? (() => Date.now());
   const webhookFetch = options.webhookFetch ?? fetch;
+  const ruasClient = createRuasClient({
+    ...options.ruasConfig,
+    fetchImpl: options.ruasFetch ?? fetch,
+    now,
+  });
   const publicUrl = (
     options.publicUrl ??
     process.env.LUMISEAL_PUBLIC_URL?.trim() ??
@@ -454,10 +469,15 @@ export function createServer(options: ServerOptions = {}): http.Server {
           if (index >= 0 && data.sessions[index].userId !== user.id) {
             throw new HttpError(404, 'Session not found.');
           }
-          const record = { userId: user.id, session };
+          const existingCertification =
+            index >= 0 ? data.sessions[index].session.ruasCertification : undefined;
+          const nextSession = existingCertification
+            ? { ...session, ruasCertification: existingCertification }
+            : session;
+          const record = { userId: user.id, session: nextSession };
           if (index >= 0) data.sessions[index] = record;
           else data.sessions.push(record);
-          return session;
+          return nextSession;
         });
         sendJson(res, 200, { session: saved });
         return;
@@ -869,8 +889,76 @@ export function createServer(options: ServerOptions = {}): http.Server {
         return;
       }
 
+      if (method === 'GET' && path === '/integrations/ruas/status') {
+        await authenticatedUser(req);
+        const status = await ruasClient.getStatus();
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (method === 'GET' && path === '/integrations/ruas/study-cases') {
+        await authenticatedUser(req);
+        const url = new URL(req.url ?? '/', 'http://localhost');
+        const coords = validateRuasCoordinates(url.searchParams);
+        const studyCases = await ruasClient.getStudyCases(coords);
+        sendJson(res, 200, studyCases);
+        return;
+      }
+
+      if (method === 'POST' && path === '/integrations/ruas/certifications') {
+        const user = await authenticatedUser(req);
+        const input = validateRuasCertificationInput(await readJsonBody(req));
+        const session = await store.read((data) => {
+          const record = data.sessions.find(
+            (candidate) =>
+              candidate.session.id === input.sessionId &&
+              candidate.userId === user.id
+          );
+          if (!record) throw new HttpError(404, 'Session not found.');
+          return record.session;
+        });
+
+        if (session.status !== 'completed' || !session.assessment) {
+          throw new HttpError(
+            409,
+            'Selesaikan sesi dan dapatkan penilaian terlebih dahulu sebelum mengirim sertifikasi ke RUAS.'
+          );
+        }
+
+        const misconceptionCodes = computeMisconceptionCodes(
+          RUAS_CERTIFICATION_KEY_CONCEPTS,
+          session.messages,
+          session.assessment
+        );
+        const certification = await ruasClient.submitCertification({
+          sessionId: session.id,
+          ruasUserId: input.ruasUserId,
+          guideVersion: input.guideVersion,
+          score: session.assessment.overall,
+          misconceptionCodes,
+        });
+
+        const updatedSession = await store.mutate((data) => {
+          const record = data.sessions.find(
+            (candidate) =>
+              candidate.session.id === session.id &&
+              candidate.userId === user.id
+          );
+          if (!record) throw new HttpError(404, 'Session not found.');
+          record.session.ruasCertification = certification;
+          record.session.updatedAt = new Date(now()).toISOString();
+          return record.session;
+        });
+
+        sendJson(res, 200, { certification, session: updatedSession });
+        return;
+      }
+
       sendJson(res, 404, { error: 'Endpoint tidak ditemukan.' });
     } catch (error) {
+      if (error instanceof RuasHttpError && error.retryAfter) {
+        res.setHeader('Retry-After', error.retryAfter);
+      }
       if (error instanceof HttpError) {
         sendJson(res, error.status, { error: error.message });
         return;

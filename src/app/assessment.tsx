@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { IconButton } from 'react-native-paper';
+import { IconButton, TextInput } from 'react-native-paper';
 import {
   AppButton,
   AppCard,
@@ -10,8 +11,18 @@ import {
   ScreenContainer,
   SectionHeader,
 } from '@/components/ui';
+import { RuasService } from '@/services/ruasService';
 import { useLearningStore } from '@/store/useLearningStore';
 import { colors, layout, radius, spacing, typography } from '@/theme';
+
+const UUID_V4_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const TIER_LABEL = {
+  baru: 'Baru',
+  tersertifikasi: 'Tersertifikasi',
+  terpercaya: 'Terpercaya',
+} as const;
 
 function getOverallSummary(score: number): string {
   if (score >= 85) {
@@ -29,6 +40,18 @@ export default function AssessmentScreen() {
   const session = useLearningStore((state) =>
     state.sessions.find((s) => s.id === sessionId)
   );
+  const setSessionRuasCertification = useLearningStore(
+    (state) => state.setSessionRuasCertification
+  );
+
+  const isRuasTopic = Boolean(
+    session?.topic.toLowerCase().includes('ruas') || session?.ruasCertification
+  );
+  const [showRuasPanel, setShowRuasPanel] = useState(isRuasTopic);
+  const [ruasUserId, setRuasUserId] = useState('');
+  const [guideVersion, setGuideVersion] = useState('');
+  const [ruasSubmitting, setRuasSubmitting] = useState(false);
+  const [ruasError, setRuasError] = useState<string | null>(null);
 
   if (!session || !session.assessment) {
     return (
@@ -46,6 +69,34 @@ export default function AssessmentScreen() {
   }
 
   const { assessment } = session;
+  const certification = session.ruasCertification;
+
+  const handleSubmitRuasCertification = async () => {
+    const trimmedUserId = ruasUserId.trim();
+    if (!UUID_V4_PATTERN.test(trimmedUserId)) {
+      setRuasError('Masukkan RUAS User ID berupa UUIDv4 yang valid.');
+      return;
+    }
+
+    setRuasSubmitting(true);
+    setRuasError(null);
+    try {
+      const response = await RuasService.submitCertification({
+        sessionId: session.id,
+        ruasUserId: trimmedUserId,
+        ...(guideVersion.trim() ? { guideVersion: guideVersion.trim() } : {}),
+      });
+      setSessionRuasCertification(session.id, response.certification);
+    } catch (error) {
+      setRuasError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Gagal mengirim hasil sertifikasi ke RUAS.'
+      );
+    } finally {
+      setRuasSubmitting(false);
+    }
+  };
 
   return (
     <ScreenContainer
@@ -129,6 +180,85 @@ export default function AssessmentScreen() {
         ))}
       </AppCard>
 
+      {certification ? (
+        <AppCard style={styles.listCard}>
+          <Text style={styles.cardTitle}>Sertifikasi Pelapor RUAS</Text>
+          <View
+            style={[
+              styles.positiveBadge,
+              !certification.passed && styles.failedBadge,
+            ]}>
+            <Text
+              style={[
+                styles.positiveText,
+                !certification.passed && styles.failedText,
+              ]}>
+              {certification.passed
+                ? `Lulus Sertifikasi RUAS (Skor ${certification.score})`
+                : `Belum Lulus Sertifikasi RUAS (Skor ${certification.score}, minimal 75)`}
+            </Text>
+          </View>
+          <Text style={styles.listItem}>
+            Tier Pelapor: {TIER_LABEL[certification.tier]}
+          </Text>
+          <Text style={styles.listItem}>
+            Versi Panduan: {certification.guideVersion}
+          </Text>
+          <Text style={styles.listItem}>
+            RUAS User ID: {certification.ruasUserId}
+          </Text>
+        </AppCard>
+      ) : showRuasPanel || isRuasTopic ? (
+        <AppCard style={styles.ruasCard}>
+          <Text style={styles.cardTitle}>Sertifikasi Pelapor RUAS</Text>
+          <Text style={styles.listItem}>
+            Kirim skor evaluasi sesi ini ({assessment.overall}/100) ke Core RUAS.
+            Syarat lulus RUAS adalah skor minimal 75.
+          </Text>
+          <TextInput
+            mode="outlined"
+            label="RUAS User ID (UUIDv4)"
+            placeholder="Contoh: 3fa85f64-5717-4562-b3fc-2c963f66afa6"
+            value={ruasUserId}
+            onChangeText={(text) => {
+              setRuasUserId(text);
+              if (ruasError) setRuasError(null);
+            }}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={styles.textInput}
+            outlineColor={colors.outline}
+            activeOutlineColor={colors.primary}
+          />
+          <TextInput
+            mode="outlined"
+            label="Versi Panduan (Opsional)"
+            placeholder="Otomatis dari RUAS atau 1.0"
+            value={guideVersion}
+            onChangeText={setGuideVersion}
+            autoCapitalize="none"
+            style={styles.textInput}
+            outlineColor={colors.outline}
+            activeOutlineColor={colors.primary}
+          />
+          {ruasError ? <Text style={styles.errorText}>{ruasError}</Text> : null}
+          <AppButton
+            label="Kirim Hasil ke RUAS"
+            icon="send-check-outline"
+            loading={ruasSubmitting}
+            disabled={ruasSubmitting}
+            onPress={handleSubmitRuasCertification}
+          />
+        </AppCard>
+      ) : (
+        <AppButton
+          label="Kirim sebagai Sertifikasi Pelapor RUAS"
+          variant="outline"
+          icon="shield-check-outline"
+          onPress={() => setShowRuasPanel(true)}
+        />
+      )}
+
       <View style={styles.actions}>
         <AppButton
           label="Lihat Progres"
@@ -211,5 +341,21 @@ const styles = StyleSheet.create({
   },
   actions: {
     gap: spacing.sm,
+  },
+  ruasCard: {
+    gap: spacing.sm,
+  },
+  textInput: {
+    backgroundColor: colors.surface,
+  },
+  errorText: {
+    ...typography.caption,
+    color: colors.error,
+  },
+  failedBadge: {
+    backgroundColor: colors.errorContainer,
+  },
+  failedText: {
+    color: colors.error,
   },
 });

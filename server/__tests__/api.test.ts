@@ -499,7 +499,7 @@ test('existing health, docs, student, assessment, and OpenAPI routes remain avai
   assert.equal(docs.status, 200);
   assert.match(docs.body, /SwaggerUIBundle/);
   assert.equal(openapi.status, 200);
-  assert.equal(openapi.body.info.version, '0.4.0');
+  assert.equal(openapi.body.info.version, '0.5.0');
   assert.equal(openapi.body.components.securitySchemes.bearerAuth.scheme, 'bearer');
   assert.equal(openapi.body.components.securitySchemes.apiKeyAuth.name, 'X-API-Key');
   assert.equal(
@@ -523,6 +523,9 @@ test('existing health, docs, student, assessment, and OpenAPI routes remain avai
     '/v1/sessions',
     '/v1/sessions/{id}',
     '/v1/sessions/{id}/reply',
+    '/integrations/ruas/status',
+    '/integrations/ruas/study-cases',
+    '/integrations/ruas/certifications',
     '/v1/sessions/{id}/complete',
     '/v1/sessions/{id}/cancel',
     '/v1/student/reply',
@@ -1006,4 +1009,370 @@ test('JsonStore loads legacy v0.3.0 data without apiKeys/partnerSessions and sup
   const stored = JSON.parse(await readFile(dataFile, 'utf8'));
   assert.equal(stored.apiKeys.length, 1);
   assert.equal(Array.isArray(stored.partnerSessions), true);
+});
+
+test('RUAS integration: status, study-cases caching/stale/degraded, and scope mismatch handling', async () => {
+  await stopServer();
+  let currentNowMs = Date.parse('2026-12-10T03:00:00.000Z');
+  let mode: 'live' | 'fail' = 'live';
+  const calls: string[] = [];
+
+  const mockRuasFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    calls.push(url);
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+
+    if (url.endsWith('/developer/usage')) {
+      assert.equal(headers['X-API-Key'], 'ruas_test_integration_key');
+      return new Response(
+        JSON.stringify({
+          name: 'NavySeal',
+          kind: 'integrasi',
+          scopes: ['certifications:write'],
+          daily_quota: 10000,
+          requests_today: 0,
+          remaining_today: 10000,
+          total_requests: 0,
+          last_used_at: null,
+          resets_at: '2026-12-11T00:00:00+07:00',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.endsWith('/credibility/guide')) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 'CONTRACT_UNAVAILABLE',
+            message: 'The certification guide is not configured yet.',
+          },
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (mode === 'fail') {
+      return new Response(
+        JSON.stringify({ error: { code: 'internal', message: 'Upstream down' } }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/incidents')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'inc-1',
+              incident_type: 'flood',
+              severity: 'medium',
+              latitude: -6.8929,
+              longitude: 107.6306,
+              location_label: 'Jalan Batik Ayu No. 30, Bandung',
+              status: 'confirmed',
+              report_count: 2,
+              ongoing_accounts: 3,
+              created_at: '2026-12-09T11:40:32Z',
+              distance_meters: 1200,
+            },
+          ],
+          limit: 10,
+          offset: 0,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/environment/weather')) {
+      return new Response(
+        JSON.stringify({
+          latitude: -6.9,
+          longitude: 107.6,
+          at: '2026-12-10T03:00:00Z',
+          temperature_c: 24.5,
+          precipitation_mm: 1.2,
+          precipitation_probability: 40,
+          weather_code: 3,
+          wind_speed_kmh: 5.0,
+          source: 'Open-Meteo',
+          fetched_at: '2026-12-10T03:00:00Z',
+          stale: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/road-risks')) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 'forbidden',
+            message: 'This API key does not include the required scope.',
+          },
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response('{}', { status: 404 });
+  };
+
+  await startServer({
+    now: () => currentNowMs,
+    ruasFetch: mockRuasFetch,
+    ruasConfig: {
+      baseUrl: 'https://antislop.stei.fun/api',
+      integrationApiKey: 'ruas_test_integration_key',
+      riskApiKey: 'ruas_test_integration_key',
+      cacheTtlMs: 300_000,
+      timeoutMs: 2000,
+    },
+  });
+
+  // 1. Requires Bearer token
+  const unauthStatus = await request('/integrations/ruas/status');
+  assert.equal(unauthStatus.status, 401);
+
+  const auth = await register('ruas-tester@example.com');
+
+  // 2. Status parses usage + handles 503 CONTRACT_UNAVAILABLE on guide cleanly
+  const statusRes = await request('/integrations/ruas/status', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(statusRes.status, 200);
+  assert.equal(statusRes.body.integrationUsage.name, 'NavySeal');
+  assert.deepEqual(statusRes.body.integrationUsage.scopes, ['certifications:write']);
+  assert.equal(statusRes.body.guide.configured, false);
+
+  // 3. Live study cases with 403 risk scope warning handled gracefully
+  const liveRes = await request('/integrations/ruas/study-cases?lat=-6.9147&lon=107.6098&radius=5000', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(liveRes.status, 200);
+  assert.equal(liveRes.body.source, 'live');
+  assert.equal(liveRes.body.stale, false);
+  assert.equal(liveRes.body.riskApiAvailable, false);
+  assert.equal(liveRes.body.incidents.length, 1);
+  assert.equal(liveRes.body.studyCases.length, 2);
+  assert.equal(liveRes.body.weather.temperatureC, 24.5);
+  assert(
+    liveRes.body.warnings.some((w: string) => w.includes('risk:read')),
+    JSON.stringify(liveRes.body.warnings)
+  );
+
+  // 4. Second call within TTL hits cache without calling upstream again
+  const callsAfterLive = calls.length;
+  const cachedRes = await request('/integrations/ruas/study-cases?lat=-6.9147&lon=107.6098&radius=5000', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(cachedRes.status, 200);
+  assert.equal(cachedRes.body.source, 'cache');
+  assert.equal(cachedRes.body.stale, false);
+  assert.equal(calls.length, callsAfterLive);
+
+  // 5. After TTL expires and upstream fails, serves stale cache
+  currentNowMs += 301_000;
+  mode = 'fail';
+  const staleRes = await request('/integrations/ruas/study-cases?lat=-6.9147&lon=107.6098&radius=5000', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(staleRes.status, 200);
+  assert.equal(staleRes.body.source, 'cache');
+  assert.equal(staleRes.body.stale, true);
+  assert.equal(staleRes.body.incidents.length, 1);
+
+  // 6. New area without cache and upstream failing returns degraded without fake incidents
+  const degradedRes = await request('/integrations/ruas/study-cases?lat=-6.9500&lon=107.6380&radius=5000', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(degradedRes.status, 200);
+  assert.equal(degradedRes.body.source, 'degraded');
+  assert.equal(degradedRes.body.stale, true);
+  assert.equal(degradedRes.body.incidents.length, 0);
+  assert.equal(degradedRes.body.weather, null);
+  assert.equal(degradedRes.body.studyCases.length, 1);
+  assert.equal(degradedRes.body.studyCases[0].isCertificationPreset, true);
+});
+
+test('RUAS certification submit uses authoritative server score, prevents client spoofing, and maps upstream errors', async () => {
+  await stopServer();
+  let upstreamStatus = 201;
+  let capturedSubmitBody: any = null;
+  let capturedApiKey = '';
+
+  const mockRuasFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+
+    if (url.endsWith('/credibility/guide')) {
+      return new Response(
+        JSON.stringify({ version: '2026-12', pdf_url: 'https://antislop.stei.fun/guide.pdf' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.endsWith('/credibility/certifications')) {
+      capturedApiKey = headers['X-API-Key'] ?? '';
+      capturedSubmitBody = JSON.parse(String(init?.body ?? '{}'));
+
+      if (upstreamStatus === 409) {
+        return new Response(
+          JSON.stringify({ error: { code: 'conflict', message: 'Cooldown 24 jam masih berlaku.' } }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (upstreamStatus === 429) {
+        return new Response(
+          JSON.stringify({ error: { code: 'rate_limit', message: 'Daily quota exceeded' } }),
+          {
+            status: 429,
+            headers: { 'Content-Type': 'application/json', 'Retry-After': '120' },
+          }
+        );
+      }
+      if (upstreamStatus === 401) {
+        return new Response(
+          JSON.stringify({ error: { code: 'unauthorized', message: 'Invalid key' } }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          session_id: capturedSubmitBody.session_id,
+          user_id: capturedSubmitBody.user_id,
+          guide_version: capturedSubmitBody.guide_version,
+          score: capturedSubmitBody.score,
+          passed: capturedSubmitBody.score >= 75,
+          completed_at: '2026-12-10T04:00:00Z',
+          tier: capturedSubmitBody.score >= 75 ? 'tersertifikasi' : 'baru',
+        }),
+        { status: upstreamStatus, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response('{}', { status: 404 });
+  };
+
+  await startServer({
+    ruasFetch: mockRuasFetch,
+    ruasConfig: {
+      baseUrl: 'https://antislop.stei.fun/api',
+      integrationApiKey: 'ruas_test_integration_key',
+    },
+  });
+
+  const auth = await register('cert-tester@example.com');
+  const activeSession = sessionFixture('ruas-cert-session-1');
+  activeSession.topic = 'Panduan Pelaporan Kondisi Jalan RUAS';
+  activeSession.messages = [
+    {
+      id: 'm-1',
+      sender: 'user',
+      text: 'Jenis kejadian ada flood, traffic, obstacle dengan severity low, medium, high.',
+      createdAt: '2026-12-10T03:50:00.000Z',
+    },
+  ];
+  await request(`/sessions/${activeSession.id}`, {
+    method: 'PUT',
+    token: auth.tokens.accessToken,
+    body: { session: activeSession },
+  });
+
+  const validRuasUserId = '3fa85f64-5717-4562-b3fc-2c963f66afa6';
+
+  // Rejects invalid UUIDv4
+  const badUuid = await request('/integrations/ruas/certifications', {
+    token: auth.tokens.accessToken,
+    body: { sessionId: activeSession.id, ruasUserId: 'not-a-uuid' },
+  });
+  assert.equal(badUuid.status, 400);
+
+  // Rejects active (not completed) session
+  const notCompleted = await request('/integrations/ruas/certifications', {
+    token: auth.tokens.accessToken,
+    body: { sessionId: activeSession.id, ruasUserId: validRuasUserId },
+  });
+  assert.equal(notCompleted.status, 409);
+
+  // Complete session with authoritative score = 88
+  const completedSession: LearningSession = {
+    ...activeSession,
+    status: 'completed',
+    completedAt: '2026-12-10T03:55:00.000Z',
+    assessment: {
+      overall: 88,
+      conceptualAccuracy: 90,
+      completeness: 86,
+      clarity: 88,
+      useOfExamples: 85,
+      misconceptions: [],
+      conceptsToImprove: [],
+      recommendations: ['Pertahankan contoh laporan.'],
+    },
+  };
+  await request(`/sessions/${completedSession.id}`, {
+    method: 'PUT',
+    token: auth.tokens.accessToken,
+    body: { session: completedSession },
+  });
+
+  // Submit certification: server sends stored score 88 (even if client passes extra fields)
+  const submitOk = await request('/integrations/ruas/certifications', {
+    token: auth.tokens.accessToken,
+    body: {
+      sessionId: completedSession.id,
+      ruasUserId: validRuasUserId,
+      score: 100,
+    },
+  });
+  assert.equal(submitOk.status, 200);
+  assert.equal(capturedApiKey, 'ruas_test_integration_key');
+  assert.equal(capturedSubmitBody.score, 88);
+  assert.equal(capturedSubmitBody.guide_version, '2026-12');
+  assert.deepEqual(capturedSubmitBody.misconceptions, []);
+  assert.equal(submitOk.body.certification.passed, true);
+  assert.equal(submitOk.body.certification.tier, 'tersertifikasi');
+  assert.equal(submitOk.body.session.ruasCertification.score, 88);
+
+  // PUT /sessions/:id cannot erase or spoof server-recorded ruasCertification
+  const spoofAttempt = await request(`/sessions/${completedSession.id}`, {
+    method: 'PUT',
+    token: auth.tokens.accessToken,
+    body: {
+      session: {
+        ...completedSession,
+        ruasCertification: {
+          ...submitOk.body.certification,
+          score: 100,
+        },
+      },
+    },
+  });
+  assert.equal(spoofAttempt.status, 200);
+  assert.equal(spoofAttempt.body.session.ruasCertification.score, 88);
+
+  // Upstream error mapping: 409, 429 (with Retry-After), 401 -> 502
+  upstreamStatus = 409;
+  const conflictRes = await request('/integrations/ruas/certifications', {
+    token: auth.tokens.accessToken,
+    body: { sessionId: completedSession.id, ruasUserId: validRuasUserId },
+  });
+  assert.equal(conflictRes.status, 409);
+
+  upstreamStatus = 429;
+  const rateLimitRes = await request('/integrations/ruas/certifications', {
+    token: auth.tokens.accessToken,
+    body: { sessionId: completedSession.id, ruasUserId: validRuasUserId },
+  });
+  assert.equal(rateLimitRes.status, 429);
+  assert.equal(rateLimitRes.headers.get('retry-after'), '120');
+
+  upstreamStatus = 401;
+  const badCredRes = await request('/integrations/ruas/certifications', {
+    token: auth.tokens.accessToken,
+    body: { sessionId: completedSession.id, ruasUserId: validRuasUserId },
+  });
+  assert.equal(badCredRes.status, 502);
 });

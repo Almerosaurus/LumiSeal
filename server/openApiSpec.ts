@@ -33,9 +33,9 @@ export const OPENAPI_SPEC = {
   openapi: '3.0.3',
   info: {
     title: 'LumiSeal API',
-    version: '0.4.0',
+    version: '0.5.0',
     description:
-      'API untuk LumiSeal (Learning by Teaching): autentikasi, profil, sesi belajar, interaksi murid AI (Lumi), evaluasi penjelasan, serta Partner Open Host Service (/api/v1) dengan X-API-Key. Semua endpoint juga tersedia dengan prefix /api.',
+      'API untuk LumiSeal (Learning by Teaching): autentikasi, profil, sesi belajar, interaksi murid AI (Lumi), evaluasi penjelasan, Partner Open Host Service (/api/v1) dengan X-API-Key, serta integrasi outbound ke RUAS (/integrations/ruas). Semua endpoint juga tersedia dengan prefix /api.',
   },
   servers: [
     {
@@ -279,6 +279,59 @@ export const OPENAPI_SPEC = {
           '400': ERROR_RESPONSES['400'],
           '413': JSON_RESPONSE('Body melebihi batas', { $ref: '#/components/schemas/Error' }),
           '500': ERROR_RESPONSES['500'],
+        },
+      },
+    },
+    '/integrations/ruas/status': {
+      get: {
+        summary: 'Status koneksi dan kuota API RUAS',
+        security: BEARER,
+        responses: {
+          '200': JSON_RESPONSE('Status integrasi RUAS', { $ref: '#/components/schemas/RuasStatusResponse' }),
+          '401': ERROR_RESPONSES['401'],
+          '500': ERROR_RESPONSES['500'],
+        },
+      },
+    },
+    '/integrations/ruas/study-cases': {
+      get: {
+        summary: 'Ambil studi kasus lapangan dan panduan pelaporan dari RUAS',
+        security: BEARER,
+        parameters: [
+          { name: 'lat', in: 'query', schema: { type: 'number', default: -6.9147 } },
+          { name: 'lon', in: 'query', schema: { type: 'number', default: 107.6098 } },
+          { name: 'radius', in: 'query', schema: { type: 'number', default: 5000 } },
+        ],
+        responses: {
+          '200': JSON_RESPONSE('Daftar studi kasus RUAS (live, cache, atau degraded)', {
+            $ref: '#/components/schemas/RuasStudyCasesResponse',
+          }),
+          '400': ERROR_RESPONSES['400'],
+          '401': ERROR_RESPONSES['401'],
+          '500': ERROR_RESPONSES['500'],
+        },
+      },
+    },
+    '/integrations/ruas/certifications': {
+      post: {
+        summary: 'Kirim hasil sertifikasi pelapor dari sesi selesai ke Core RUAS',
+        security: BEARER,
+        requestBody: JSON_BODY({ $ref: '#/components/schemas/RuasCertificationSubmitRequest' }),
+        responses: {
+          '200': JSON_RESPONSE('Hasil sertifikasi tercatat di RUAS', {
+            $ref: '#/components/schemas/RuasCertificationSubmitResponse',
+          }),
+          '400': ERROR_RESPONSES['400'],
+          '401': ERROR_RESPONSES['401'],
+          '404': JSON_RESPONSE('Sesi tidak ditemukan', { $ref: '#/components/schemas/Error' }),
+          '409': JSON_RESPONSE('Sesi belum selesai atau ditolak oleh RUAS (sudah lulus/jeda 24 jam)', {
+            $ref: '#/components/schemas/Error',
+          }),
+          '429': JSON_RESPONSE('Batas kuota atau rate limit RUAS terlampaui', {
+            $ref: '#/components/schemas/Error',
+          }),
+          '502': JSON_RESPONSE('Kredensial API key RUAS ditolak', { $ref: '#/components/schemas/Error' }),
+          '503': JSON_RESPONSE('Layanan RUAS tidak tersedia', { $ref: '#/components/schemas/Error' }),
         },
       },
     },
@@ -636,6 +689,7 @@ export const OPENAPI_SPEC = {
           updatedAt: { type: 'string', format: 'date-time' },
           completedAt: { type: 'string', format: 'date-time' },
           assessment: { $ref: '#/components/schemas/Assessment' },
+          ruasCertification: { $ref: '#/components/schemas/RuasCertificationRecord' },
         },
       },
       SessionResponse: {
@@ -756,6 +810,96 @@ export const OPENAPI_SPEC = {
           ok: { type: 'boolean' },
           status: { type: 'integer' },
           error: { type: 'string' },
+        },
+      },
+      RuasCertificationRecord: {
+        type: 'object',
+        required: ['sessionId', 'ruasUserId', 'guideVersion', 'score', 'passed', 'tier', 'completedAt', 'submittedAt', 'misconceptionCodes'],
+        properties: {
+          sessionId: { type: 'string' },
+          ruasUserId: { type: 'string', format: 'uuid' },
+          guideVersion: { type: 'string' },
+          score: { type: 'number', minimum: 0, maximum: 100 },
+          passed: { type: 'boolean' },
+          tier: { type: 'string', enum: ['baru', 'tersertifikasi', 'terpercaya'] },
+          completedAt: { type: 'string', format: 'date-time' },
+          submittedAt: { type: 'string', format: 'date-time' },
+          misconceptionCodes: { type: 'array', items: { type: 'string' } },
+        },
+      },
+      RuasStudyCase: {
+        type: 'object',
+        required: ['id', 'source', 'title', 'subtitle', 'topic', 'objectives', 'difficulty', 'keyConcepts'],
+        properties: {
+          id: { type: 'string' },
+          source: { type: 'string', enum: ['ruas-incident', 'ruas-guide'] },
+          title: { type: 'string' },
+          subtitle: { type: 'string' },
+          topic: { type: 'string' },
+          objectives: { type: 'string' },
+          difficulty: { type: 'string', enum: ['Beginner', 'Intermediate', 'Advanced'] },
+          keyConcepts: { type: 'array', items: { type: 'string' } },
+          incidentType: { type: 'string', enum: ['flood', 'traffic', 'obstacle'] },
+          severity: { type: 'string', enum: ['low', 'medium', 'high'] },
+          locationLabel: { type: 'string', nullable: true },
+          status: { type: 'string' },
+          isCertificationPreset: { type: 'boolean' },
+        },
+      },
+      RuasStudyCasesResponse: {
+        type: 'object',
+        required: ['area', 'source', 'stale', 'fetchedAt', 'riskApiAvailable', 'warnings', 'weather', 'roadRisk', 'incidents', 'studyCases'],
+        properties: {
+          area: {
+            type: 'object',
+            required: ['lat', 'lon', 'radius'],
+            properties: {
+              lat: { type: 'number' },
+              lon: { type: 'number' },
+              radius: { type: 'number' },
+            },
+          },
+          source: { type: 'string', enum: ['live', 'cache', 'degraded'] },
+          stale: { type: 'boolean' },
+          fetchedAt: { type: 'string', format: 'date-time' },
+          riskApiAvailable: { type: 'boolean' },
+          warnings: { type: 'array', items: { type: 'string' } },
+          weather: { type: 'object', nullable: true },
+          roadRisk: { type: 'object', nullable: true },
+          incidents: { type: 'array', items: { type: 'object' } },
+          studyCases: { type: 'array', items: { $ref: '#/components/schemas/RuasStudyCase' } },
+        },
+      },
+      RuasStatusResponse: {
+        type: 'object',
+        required: ['configured', 'baseUrl', 'integrationKeyConfigured', 'riskKeyConfigured', 'integrationUsage', 'riskUsage', 'guide', 'warnings', 'checkedAt'],
+        properties: {
+          configured: { type: 'boolean' },
+          baseUrl: { type: 'string' },
+          integrationKeyConfigured: { type: 'boolean' },
+          riskKeyConfigured: { type: 'boolean' },
+          integrationUsage: { type: 'object', nullable: true },
+          riskUsage: { type: 'object', nullable: true },
+          guide: { type: 'object' },
+          warnings: { type: 'array', items: { type: 'string' } },
+          checkedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      RuasCertificationSubmitRequest: {
+        type: 'object',
+        required: ['sessionId', 'ruasUserId'],
+        properties: {
+          sessionId: { type: 'string' },
+          ruasUserId: { type: 'string', format: 'uuid' },
+          guideVersion: { type: 'string' },
+        },
+      },
+      RuasCertificationSubmitResponse: {
+        type: 'object',
+        required: ['certification', 'session'],
+        properties: {
+          certification: { $ref: '#/components/schemas/RuasCertificationRecord' },
+          session: { $ref: '#/components/schemas/LearningSession' },
         },
       },
     },

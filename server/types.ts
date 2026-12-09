@@ -38,6 +38,125 @@ export interface Assessment {
   recommendations: string[];
 }
 
+export type RuasIncidentType = 'flood' | 'traffic' | 'obstacle';
+export type RuasSeverity = 'low' | 'medium' | 'high';
+export type RuasCertificationTier = 'baru' | 'tersertifikasi' | 'terpercaya';
+
+export interface RuasCertificationRecord {
+  sessionId: string;
+  ruasUserId: string;
+  guideVersion: string;
+  score: number;
+  passed: boolean;
+  tier: RuasCertificationTier;
+  completedAt: string;
+  submittedAt: string;
+  misconceptionCodes: string[];
+}
+
+export interface RuasDeveloperUsage {
+  name: string;
+  kind: 'mitra' | 'bisnis' | 'integrasi';
+  scopes: string[];
+  dailyQuota: number;
+  requestsToday: number;
+  remainingToday: number;
+  totalRequests: number;
+  lastUsedAt: string | null;
+  resetsAt: string;
+}
+
+export interface RuasGuideInfo {
+  configured: boolean;
+  version?: string;
+  pdfUrl?: string;
+  reason?: string;
+}
+
+export interface RuasIncidentSummary {
+  id: string;
+  incidentType: RuasIncidentType;
+  severity: RuasSeverity;
+  latitude: number;
+  longitude: number;
+  locationLabel: string | null;
+  status: string;
+  reportCount: number;
+  ongoingAccounts: number;
+  createdAt: string;
+  distanceMeters: number | null;
+}
+
+export interface RuasWeatherSummary {
+  latitude: number;
+  longitude: number;
+  at: string;
+  temperatureC: number | null;
+  precipitationMm: number | null;
+  precipitationProbability: number | null;
+  windSpeedKmh: number | null;
+  source: string;
+  fetchedAt: string;
+  stale: boolean;
+}
+
+export interface RuasRoadRiskSummary {
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  at: string;
+  riskScore: number;
+  riskLevel: 'Rendah' | 'Sedang' | 'Tinggi';
+  incidentRisk: number;
+  weatherRisk: number;
+  reasons: string[];
+}
+
+export interface RuasStudyCase {
+  id: string;
+  source: 'ruas-incident' | 'ruas-guide';
+  title: string;
+  subtitle: string;
+  topic: string;
+  objectives: string;
+  difficulty: Difficulty;
+  keyConcepts: string[];
+  incidentType?: RuasIncidentType;
+  severity?: RuasSeverity;
+  locationLabel?: string | null;
+  status?: string;
+  isCertificationPreset?: boolean;
+}
+
+export interface RuasStudyCasesResponse {
+  area: {
+    lat: number;
+    lon: number;
+    radius: number;
+  };
+  source: 'live' | 'cache' | 'degraded';
+  stale: boolean;
+  fetchedAt: string;
+  riskApiAvailable: boolean;
+  warnings: string[];
+  weather: RuasWeatherSummary | null;
+  roadRisk: RuasRoadRiskSummary | null;
+  incidents: RuasIncidentSummary[];
+  studyCases: RuasStudyCase[];
+}
+
+export interface RuasStatusResponse {
+  configured: boolean;
+  baseUrl: string;
+  integrationKeyConfigured: boolean;
+  riskKeyConfigured: boolean;
+  integrationUsage: RuasDeveloperUsage | null;
+  riskUsage: RuasDeveloperUsage | null;
+  guide: RuasGuideInfo;
+  warnings: string[];
+  checkedAt: string;
+}
+
 export interface LearningSession {
   id: string;
   topic: string;
@@ -50,6 +169,7 @@ export interface LearningSession {
   updatedAt?: string;
   completedAt?: string;
   assessment?: Assessment;
+  ruasCertification?: RuasCertificationRecord;
 }
 
 export interface AuthUser {

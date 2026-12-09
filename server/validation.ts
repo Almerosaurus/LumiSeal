@@ -356,3 +356,62 @@ export function validatePartnerReplyInput(value: unknown): { text: string } {
     text: stringField(body.text, 20000).trim(),
   };
 }
+
+const DEFAULT_RUAS_LAT = -6.9147;
+const DEFAULT_RUAS_LON = 107.6098;
+const DEFAULT_RUAS_RADIUS = 5000;
+const UUID_V4_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function parseFiniteParam(raw: string | null, fallback: number): number {
+  if (raw === null || raw.trim() === '') return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) invalid();
+  return parsed;
+}
+
+/** Validates RUAS query coordinates and search radius with Bandung defaults. */
+export function validateRuasCoordinates(searchParams: URLSearchParams): {
+  lat: number;
+  lon: number;
+  radius: number;
+} {
+  const lat = parseFiniteParam(searchParams.get('lat'), DEFAULT_RUAS_LAT);
+  const lon = parseFiniteParam(searchParams.get('lon'), DEFAULT_RUAS_LON);
+  const radius = parseFiniteParam(searchParams.get('radius'), DEFAULT_RUAS_RADIUS);
+
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+    throw new HttpError(400, 'Koordinat lat/lon tidak valid.');
+  }
+  if (radius <= 0 || radius > 20_000) {
+    throw new HttpError(400, 'Radius harus di antara 1 dan 20000 meter.');
+  }
+
+  return { lat, lon, radius };
+}
+
+/** Validates payload for submitting a completed session to RUAS certification. */
+export function validateRuasCertificationInput(value: unknown): {
+  sessionId: string;
+  ruasUserId: string;
+  guideVersion?: string;
+} {
+  const body = asRecord(value);
+  const sessionId = stringField(body.sessionId, 128).trim();
+  const ruasUserId = stringField(body.ruasUserId, 64).trim();
+  if (!UUID_V4_PATTERN.test(ruasUserId)) {
+    throw new HttpError(400, 'ruasUserId harus berupa UUIDv4 yang valid.');
+  }
+
+  let guideVersion: string | undefined;
+  if (body.guideVersion !== undefined && body.guideVersion !== null) {
+    const trimmed = stringField(body.guideVersion, 50, true).trim();
+    if (trimmed.length > 0) guideVersion = trimmed;
+  }
+
+  return {
+    sessionId,
+    ruasUserId,
+    ...(guideVersion ? { guideVersion } : {}),
+  };
+}

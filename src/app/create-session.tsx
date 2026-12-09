@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -13,12 +13,19 @@ import { IconButton, TextInput } from 'react-native-paper';
 import {
   AppButton,
   AppCard,
+  RuasCaseCard,
   ScreenContainer,
   SectionHeader,
 } from '@/components/ui';
+import { RUAS_AREA_PRESETS, RuasService, type RuasAreaPreset } from '@/services/ruasService';
 import { useLearningStore } from '@/store/useLearningStore';
 import { colors, layout, radius, spacing, typography } from '@/theme';
-import type { Difficulty, PdfDocument } from '@/types';
+import type {
+  Difficulty,
+  PdfDocument,
+  RuasStudyCase,
+  RuasStudyCasesResponse,
+} from '@/types';
 import {
   MAX_OBJECTIVES_LENGTH,
   MAX_TOPIC_LENGTH,
@@ -47,6 +54,79 @@ export default function CreateSessionScreen() {
   const [documents, setDocuments] = useState<PdfDocument[]>([]);
   const [errors, setErrors] = useState<FormErrors>({});
   const [isStarting, setIsStarting] = useState(false);
+
+  const [selectedAreaId, setSelectedAreaId] =
+    useState<RuasAreaPreset['id']>('bandung-pusat');
+  const [ruasData, setRuasData] = useState<RuasStudyCasesResponse | null>(null);
+  const [ruasLoading, setRuasLoading] = useState(true);
+  const [ruasError, setRuasError] = useState<string | null>(null);
+  const [selectedCaseId, setSelectedCaseId] = useState<string | null>(null);
+  const [ruasAppliedNotice, setRuasAppliedNotice] = useState<string | null>(
+    null
+  );
+
+  const loadRuasStudyCases = useCallback(
+    async (areaId: RuasAreaPreset['id']) => {
+      setRuasLoading(true);
+      setRuasError(null);
+      try {
+        const result = await RuasService.getStudyCases(areaId);
+        setRuasData(result);
+      } catch (err) {
+        setRuasError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Gagal memuat studi kasus dari RUAS.'
+        );
+      } finally {
+        setRuasLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    let active = true;
+    RuasService.getStudyCases('bandung-pusat')
+      .then((result) => {
+        if (active) setRuasData(result);
+      })
+      .catch((err) => {
+        if (active) {
+          setRuasError(
+            err instanceof Error && err.message
+              ? err.message
+              : 'Gagal memuat studi kasus dari RUAS.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setRuasLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSelectArea = (areaId: RuasAreaPreset['id']) => {
+    setSelectedAreaId(areaId);
+    void loadRuasStudyCases(areaId);
+  };
+
+  const handleSelectStudyCase = (studyCase: RuasStudyCase) => {
+    setTopic(studyCase.topic);
+    setObjectives(studyCase.objectives);
+    setDifficulty(studyCase.difficulty);
+    setSelectedCaseId(studyCase.id);
+    setRuasAppliedNotice(
+      'Topik diisi dari studi kasus RUAS — kamu tetap bisa mengedit sebelum mulai.'
+    );
+    setErrors((prev) => ({
+      ...prev,
+      topic: undefined,
+      objectives: undefined,
+    }));
+  };
 
   const handlePickDocuments = async () => {
     setErrors((prev) => ({ ...prev, picker: undefined }));
@@ -258,6 +338,108 @@ export default function CreateSessionScreen() {
           disabled={isStarting}
           onPress={handleStart}
         />
+
+        {ruasAppliedNotice ? (
+          <Text style={styles.appliedNotice}>{ruasAppliedNotice}</Text>
+        ) : null}
+
+        <SectionHeader
+          title="Studi Kasus dari RUAS"
+          subtitle="Isi topik otomatis dari kondisi jalan & panduan pelaporan RUAS"
+          actionLabel="Muat Ulang"
+          onActionPress={() => {
+            void loadRuasStudyCases(selectedAreaId);
+          }}
+        />
+
+        <View style={styles.areaRow}>
+          {RUAS_AREA_PRESETS.map((preset) => {
+            const selected = selectedAreaId === preset.id;
+            return (
+              <Pressable
+                key={preset.id}
+                onPress={() => handleSelectArea(preset.id)}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                style={[
+                  styles.areaChip,
+                  selected && styles.areaChipSelected,
+                ]}>
+                <Text
+                  style={[
+                    styles.areaChipText,
+                    selected && styles.areaChipTextSelected,
+                  ]}>
+                  {preset.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {ruasData ? (
+          <AppCard style={styles.ruasMetaCard}>
+            <Text style={styles.ruasMetaTitle}>
+              {ruasData.source === 'live'
+                ? 'Data Live RUAS'
+                : ruasData.source === 'cache'
+                  ? ruasData.stale
+                    ? 'Cache Terakhir RUAS (Mode Offline/Gangguan)'
+                    : 'Cache RUAS'
+                  : 'Mode Terbatas RUAS'}
+            </Text>
+            {ruasData.weather && ruasData.weather.temperatureC !== null ? (
+              <Text style={styles.ruasMetaText}>
+                Cuaca area: {ruasData.weather.temperatureC}°C • Curah hujan{' '}
+                {ruasData.weather.precipitationMm ?? 0} mm (
+                {ruasData.weather.source})
+              </Text>
+            ) : null}
+            {ruasData.roadRisk ? (
+              <Text style={styles.ruasMetaText}>
+                Risiko area: {ruasData.roadRisk.riskLevel} (skor{' '}
+                {ruasData.roadRisk.riskScore.toFixed(1)})
+              </Text>
+            ) : null}
+            {ruasData.warnings.slice(0, 2).map((warning, idx) => (
+              <Text key={idx} style={styles.ruasWarningText}>
+                • {warning}
+              </Text>
+            ))}
+          </AppCard>
+        ) : null}
+
+        {ruasLoading ? (
+          <Text style={styles.ruasStatusText}>
+            Mengambil studi kasus dari RUAS...
+          </Text>
+        ) : null}
+
+        {ruasError ? (
+          <AppCard style={styles.ruasErrorCard}>
+            <Text style={styles.errorText}>{ruasError}</Text>
+            <AppButton
+              label="Coba Muat Ulang RUAS"
+              variant="outline"
+              onPress={() => {
+                void loadRuasStudyCases(selectedAreaId);
+              }}
+            />
+          </AppCard>
+        ) : null}
+
+        {ruasData && ruasData.studyCases.length > 0 ? (
+          <View style={styles.ruasList}>
+            {ruasData.studyCases.map((studyCase) => (
+              <RuasCaseCard
+                key={studyCase.id}
+                studyCase={studyCase}
+                selected={selectedCaseId === studyCase.id}
+                onSelect={handleSelectStudyCase}
+              />
+            ))}
+          </View>
+        ) : null}
       </ScreenContainer>
     </KeyboardAvoidingView>
   );
@@ -366,5 +548,64 @@ const styles = StyleSheet.create({
     minWidth: layout.minTouchTarget,
     minHeight: layout.minTouchTarget,
     margin: 0,
+  },
+  appliedNotice: {
+    ...typography.caption,
+    color: colors.success,
+    textAlign: 'center',
+  },
+  areaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+  },
+  areaChip: {
+    minHeight: layout.minTouchTarget,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.full,
+    borderWidth: layout.borderWidthThin,
+    borderColor: colors.outline,
+    backgroundColor: colors.surface,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  areaChipSelected: {
+    backgroundColor: colors.primaryContainer,
+    borderColor: colors.primary,
+  },
+  areaChipText: {
+    ...typography.caption,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  areaChipTextSelected: {
+    color: colors.onPrimaryContainer,
+  },
+  ruasMetaCard: {
+    gap: spacing.xs / 2,
+    backgroundColor: colors.surfaceVariant,
+  },
+  ruasMetaTitle: {
+    ...typography.label,
+    color: colors.text,
+  },
+  ruasMetaText: {
+    ...typography.caption,
+    color: colors.textSecondary,
+  },
+  ruasWarningText: {
+    ...typography.caption,
+    color: colors.warning,
+  },
+  ruasStatusText: {
+    ...typography.caption,
+    color: colors.textSecondary,
+    textAlign: 'center',
+  },
+  ruasErrorCard: {
+    gap: spacing.sm,
+  },
+  ruasList: {
+    gap: spacing.sm,
   },
 });

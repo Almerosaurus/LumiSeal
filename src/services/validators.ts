@@ -6,6 +6,16 @@ import type {
   Difficulty,
   LearningSession,
   ReplyType,
+  RuasCertificationRecord,
+  RuasCertificationSubmitResponse,
+  RuasCertificationTier,
+  RuasIncidentSummary,
+  RuasIncidentType,
+  RuasRoadRiskSummary,
+  RuasSeverity,
+  RuasStudyCase,
+  RuasStudyCasesResponse,
+  RuasWeatherSummary,
   StudentReply,
 } from '@/types';
 
@@ -156,6 +166,10 @@ export function parseLearningSession(value: unknown): LearningSession {
       body.assessment === undefined || body.assessment === null
         ? undefined
         : parseAssessment(body.assessment),
+    ruasCertification:
+      body.ruasCertification === undefined || body.ruasCertification === null
+        ? undefined
+        : parseRuasCertificationRecord(body.ruasCertification),
   };
 }
 
@@ -211,4 +225,243 @@ export function parseOkResponse(value: unknown): { ok: true } {
     throw new Error('Respons operasi tidak valid.');
   }
   return { ok: true };
+}
+
+function finiteNumber(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new Error(`${label} harus berupa angka.`);
+  }
+  return value;
+}
+
+function nullableNumber(value: unknown, label: string): number | null {
+  if (value === null || value === undefined) return null;
+  return finiteNumber(value, label);
+}
+
+function nullableText(value: unknown, label: string): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') {
+    throw new Error(`${label} harus berupa string atau null.`);
+  }
+  return value;
+}
+
+function parseRuasIncidentType(value: unknown): RuasIncidentType {
+  if (value === 'flood' || value === 'traffic' || value === 'obstacle') {
+    return value;
+  }
+  throw new Error('incidentType RUAS tidak valid.');
+}
+
+function parseRuasSeverity(value: unknown): RuasSeverity {
+  if (value === 'low' || value === 'medium' || value === 'high') {
+    return value;
+  }
+  throw new Error('severity RUAS tidak valid.');
+}
+
+function parseRuasTier(value: unknown): RuasCertificationTier {
+  if (
+    value === 'baru' ||
+    value === 'tersertifikasi' ||
+    value === 'terpercaya'
+  ) {
+    return value;
+  }
+  throw new Error('tier sertifikasi RUAS tidak valid.');
+}
+
+export function parseRuasCertificationRecord(
+  value: unknown
+): RuasCertificationRecord {
+  const body = record(value, 'RuasCertificationRecord');
+  if (typeof body.passed !== 'boolean') {
+    throw new Error('certification.passed harus berupa boolean.');
+  }
+  return {
+    sessionId: text(body.sessionId, 'certification.sessionId'),
+    ruasUserId: text(body.ruasUserId, 'certification.ruasUserId'),
+    guideVersion: text(body.guideVersion, 'certification.guideVersion'),
+    score: finiteScore(body.score, 'certification.score'),
+    passed: body.passed,
+    tier: parseRuasTier(body.tier),
+    completedAt: text(body.completedAt, 'certification.completedAt'),
+    submittedAt: text(body.submittedAt, 'certification.submittedAt'),
+    misconceptionCodes: stringArray(
+      body.misconceptionCodes,
+      'certification.misconceptionCodes'
+    ),
+  };
+}
+
+function parseRuasWeather(value: unknown): RuasWeatherSummary {
+  const body = record(value, 'weather');
+  return {
+    latitude: finiteNumber(body.latitude, 'weather.latitude'),
+    longitude: finiteNumber(body.longitude, 'weather.longitude'),
+    at: text(body.at, 'weather.at'),
+    temperatureC: nullableNumber(body.temperatureC, 'weather.temperatureC'),
+    precipitationMm: nullableNumber(
+      body.precipitationMm,
+      'weather.precipitationMm'
+    ),
+    precipitationProbability: nullableNumber(
+      body.precipitationProbability,
+      'weather.precipitationProbability'
+    ),
+    windSpeedKmh: nullableNumber(body.windSpeedKmh, 'weather.windSpeedKmh'),
+    source: text(body.source, 'weather.source'),
+    fetchedAt: text(body.fetchedAt, 'weather.fetchedAt'),
+    stale: Boolean(body.stale),
+  };
+}
+
+function parseRuasRoadRisk(value: unknown): RuasRoadRiskSummary {
+  const body = record(value, 'roadRisk');
+  if (
+    body.riskLevel !== 'Rendah' &&
+    body.riskLevel !== 'Sedang' &&
+    body.riskLevel !== 'Tinggi'
+  ) {
+    throw new Error('roadRisk.riskLevel tidak valid.');
+  }
+  return {
+    latitude: finiteNumber(body.latitude, 'roadRisk.latitude'),
+    longitude: finiteNumber(body.longitude, 'roadRisk.longitude'),
+    radiusMeters: finiteNumber(body.radiusMeters, 'roadRisk.radiusMeters'),
+    at: text(body.at, 'roadRisk.at'),
+    riskScore: finiteNumber(body.riskScore, 'roadRisk.riskScore'),
+    riskLevel: body.riskLevel,
+    incidentRisk: finiteNumber(body.incidentRisk, 'roadRisk.incidentRisk'),
+    weatherRisk: finiteNumber(body.weatherRisk, 'roadRisk.weatherRisk'),
+    reasons: stringArray(body.reasons, 'roadRisk.reasons'),
+  };
+}
+
+function parseRuasIncident(value: unknown, index: number): RuasIncidentSummary {
+  const body = record(value, `incidents[${index}]`);
+  return {
+    id: text(body.id, `incidents[${index}].id`),
+    incidentType: parseRuasIncidentType(body.incidentType),
+    severity: parseRuasSeverity(body.severity),
+    latitude: finiteNumber(body.latitude, `incidents[${index}].latitude`),
+    longitude: finiteNumber(body.longitude, `incidents[${index}].longitude`),
+    locationLabel: nullableText(
+      body.locationLabel,
+      `incidents[${index}].locationLabel`
+    ),
+    status: text(body.status, `incidents[${index}].status`),
+    reportCount: finiteNumber(
+      body.reportCount,
+      `incidents[${index}].reportCount`
+    ),
+    ongoingAccounts: finiteNumber(
+      body.ongoingAccounts,
+      `incidents[${index}].ongoingAccounts`
+    ),
+    createdAt: text(body.createdAt, `incidents[${index}].createdAt`),
+    distanceMeters: nullableNumber(
+      body.distanceMeters,
+      `incidents[${index}].distanceMeters`
+    ),
+  };
+}
+
+function parseRuasStudyCase(value: unknown, index: number): RuasStudyCase {
+  const body = record(value, `studyCases[${index}]`);
+  if (body.source !== 'ruas-incident' && body.source !== 'ruas-guide') {
+    throw new Error(`studyCases[${index}].source tidak valid.`);
+  }
+  if (
+    typeof body.difficulty !== 'string' ||
+    !DIFFICULTIES.has(body.difficulty as Difficulty)
+  ) {
+    throw new Error(`studyCases[${index}].difficulty tidak valid.`);
+  }
+  return {
+    id: text(body.id, `studyCases[${index}].id`),
+    source: body.source,
+    title: text(body.title, `studyCases[${index}].title`),
+    subtitle: text(body.subtitle, `studyCases[${index}].subtitle`),
+    topic: text(body.topic, `studyCases[${index}].topic`),
+    objectives: text(body.objectives, `studyCases[${index}].objectives`),
+    difficulty: body.difficulty as Difficulty,
+    keyConcepts: stringArray(
+      body.keyConcepts,
+      `studyCases[${index}].keyConcepts`
+    ),
+    incidentType:
+      body.incidentType === undefined
+        ? undefined
+        : parseRuasIncidentType(body.incidentType),
+    severity:
+      body.severity === undefined
+        ? undefined
+        : parseRuasSeverity(body.severity),
+    locationLabel:
+      body.locationLabel === undefined
+        ? undefined
+        : nullableText(body.locationLabel, `studyCases[${index}].locationLabel`),
+    status: optionalText(body.status, `studyCases[${index}].status`),
+    isCertificationPreset:
+      body.isCertificationPreset === undefined
+        ? undefined
+        : Boolean(body.isCertificationPreset),
+  };
+}
+
+export function parseRuasStudyCasesResponse(
+  value: unknown
+): RuasStudyCasesResponse {
+  const body = record(value, 'RuasStudyCasesResponse');
+  const area = record(body.area, 'area');
+  if (
+    body.source !== 'live' &&
+    body.source !== 'cache' &&
+    body.source !== 'degraded'
+  ) {
+    throw new Error('source studi kasus RUAS tidak valid.');
+  }
+  if (typeof body.stale !== 'boolean') {
+    throw new Error('stale harus berupa boolean.');
+  }
+  if (!Array.isArray(body.incidents) || !Array.isArray(body.studyCases)) {
+    throw new Error('incidents dan studyCases harus berupa array.');
+  }
+
+  return {
+    area: {
+      lat: finiteNumber(area.lat, 'area.lat'),
+      lon: finiteNumber(area.lon, 'area.lon'),
+      radius: finiteNumber(area.radius, 'area.radius'),
+    },
+    source: body.source,
+    stale: body.stale,
+    fetchedAt: text(body.fetchedAt, 'fetchedAt'),
+    riskApiAvailable: Boolean(body.riskApiAvailable),
+    warnings: Array.isArray(body.warnings)
+      ? body.warnings.map((w, idx) => text(w, `warnings[${idx}]`))
+      : [],
+    weather:
+      body.weather === null || body.weather === undefined
+        ? null
+        : parseRuasWeather(body.weather),
+    roadRisk:
+      body.roadRisk === null || body.roadRisk === undefined
+        ? null
+        : parseRuasRoadRisk(body.roadRisk),
+    incidents: body.incidents.map(parseRuasIncident),
+    studyCases: body.studyCases.map(parseRuasStudyCase),
+  };
+}
+
+export function parseRuasCertificationSubmitResponse(
+  value: unknown
+): RuasCertificationSubmitResponse {
+  const body = record(value, 'RuasCertificationSubmitResponse');
+  return {
+    certification: parseRuasCertificationRecord(body.certification),
+    session: parseLearningSession(body.session),
+  };
 }

@@ -6,6 +6,7 @@ import {
   register as registerRequest,
 } from '@/services/authService';
 import { ApiError, configureApiAuth } from '@/services/apiClient';
+import { clearRuasCache } from '@/services/ruasService';
 import {
   deleteStoredRefreshToken,
   getStoredRefreshToken,
@@ -49,6 +50,7 @@ async function clearLocalSession(): Promise<void> {
   } catch {
     // In-memory state and cached user data must still be cleared on logout.
   } finally {
+    void clearRuasCache();
     useLearningStore.getState().resetUserData();
     useAuthStore.setState({
       status: 'signedOut',

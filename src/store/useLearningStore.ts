@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   CreateSessionInput,
   LearningSession,
+  RuasCertificationRecord,
   UserProfile,
 } from '@/types';
 
@@ -50,6 +51,10 @@ export interface LearningState {
   setStudentTyping: (typing: boolean) => void;
   clearError: () => void;
   completeSession: (sessionId: string, assessment: Assessment) => void;
+  setSessionRuasCertification: (
+    sessionId: string,
+    certification: RuasCertificationRecord
+  ) => void;
   hydrateUserData: (user: AuthUser) => Promise<boolean>;
   syncSession: (sessionId: string) => Promise<boolean>;
   updateProfile: (input: {
@@ -150,6 +155,20 @@ export const useLearningStore = create<LearningState>()(
           pendingSyncSessionIds: addPendingId(
             state.pendingSyncSessionIds,
             sessionId
+          ),
+        }));
+      },
+
+      setSessionRuasCertification: (sessionId, certification) => {
+        set((state) => ({
+          sessions: state.sessions.map((session) =>
+            session.id === sessionId
+              ? {
+                  ...session,
+                  ruasCertification: certification,
+                  updatedAt: certification.submittedAt,
+                }
+              : session
           ),
         }));
       },
