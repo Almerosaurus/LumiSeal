@@ -215,3 +215,144 @@ export function validateSessionContext(value: unknown): {
     difficulty: session.difficulty as LearningSession['difficulty'],
   };
 }
+
+function validateHttpUrl(value: unknown): string {
+  const raw = stringField(value, 2048).trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    invalid();
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    invalid();
+  }
+  return raw;
+}
+
+export function validateApiKeyCreate(value: unknown): {
+  name: string;
+  dailyQuota: number;
+} {
+  const body = asRecord(value);
+  const name = stringField(body.name, 100).trim();
+  if (name.length < 2) invalid();
+
+  let dailyQuota = 1000;
+  if (body.dailyQuota !== undefined) {
+    if (
+      typeof body.dailyQuota !== 'number' ||
+      !Number.isInteger(body.dailyQuota) ||
+      body.dailyQuota < 1 ||
+      body.dailyQuota > 100_000
+    ) {
+      invalid();
+    }
+    dailyQuota = body.dailyQuota;
+  }
+
+  return { name, dailyQuota };
+}
+
+export function validatePartnerSessionCreate(value: unknown): {
+  participantRef?: string;
+  topic: string;
+  objectives: string;
+  difficulty: LearningSession['difficulty'];
+  guideVersion?: string;
+  guidePdfUrl?: string;
+  keyConcepts: string[];
+  callbackUrl?: string;
+  expiresInMinutes: number;
+} {
+  const body = asRecord(value);
+
+  const rawRef =
+    body.participantRef !== undefined ? body.participantRef : body.reference;
+  const participantRef =
+    rawRef === undefined ? undefined : stringField(rawRef, 128).trim();
+
+  const guideVersion =
+    body.guideVersion === undefined
+      ? undefined
+      : stringField(body.guideVersion, 64).trim();
+
+  const guidePdfUrl =
+    body.guidePdfUrl === undefined
+      ? undefined
+      : validateHttpUrl(body.guidePdfUrl);
+
+  const topic =
+    body.topic !== undefined
+      ? stringField(body.topic, 200).trim()
+      : guideVersion
+        ? `Panduan ${guideVersion}`.slice(0, 200)
+        : invalid();
+
+  const objectives =
+    body.objectives !== undefined
+      ? stringField(body.objectives, 5000).trim()
+      : guideVersion
+        ? 'Menjelaskan konsep inti pada panduan referensi secara runtut dan akurat.'
+        : invalid();
+
+  let difficulty: LearningSession['difficulty'] = 'Beginner';
+  if (body.difficulty !== undefined) {
+    if (!DIFFICULTIES.includes(body.difficulty as string)) invalid();
+    difficulty = body.difficulty as LearningSession['difficulty'];
+  }
+
+  let keyConcepts: string[] = [];
+  if (body.keyConcepts !== undefined) {
+    if (!Array.isArray(body.keyConcepts) || body.keyConcepts.length > 20) {
+      invalid();
+    }
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+    for (const item of body.keyConcepts) {
+      const concept = stringField(item, 64).trim();
+      if (!seen.has(concept)) {
+        seen.add(concept);
+        normalized.push(concept);
+      }
+    }
+    keyConcepts = normalized;
+  }
+
+  const callbackUrl =
+    body.callbackUrl === undefined
+      ? undefined
+      : validateHttpUrl(body.callbackUrl);
+
+  let expiresInMinutes = 30;
+  if (body.expiresInMinutes !== undefined) {
+    if (
+      typeof body.expiresInMinutes !== 'number' ||
+      !Number.isInteger(body.expiresInMinutes) ||
+      body.expiresInMinutes < 5 ||
+      body.expiresInMinutes > 1440
+    ) {
+      invalid();
+    }
+    expiresInMinutes = body.expiresInMinutes;
+  }
+
+  return {
+    ...(participantRef ? { participantRef } : {}),
+    topic,
+    objectives,
+    difficulty,
+    ...(guideVersion ? { guideVersion } : {}),
+    ...(guidePdfUrl ? { guidePdfUrl } : {}),
+    keyConcepts,
+    ...(callbackUrl ? { callbackUrl } : {}),
+    expiresInMinutes,
+  };
+}
+
+export function validatePartnerReplyInput(value: unknown): { text: string } {
+  const body = asRecord(value);
+  return {
+    text: stringField(body.text, 20000).trim(),
+  };
+}

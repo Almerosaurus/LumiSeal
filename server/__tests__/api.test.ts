@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { timingSafeEqual } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, test } from 'node:test';
-import { createServer } from '../index.ts';
+import { signWebhookPayload } from '../apiKeys.ts';
+import { runApiKeysCli } from '../apiKeysCli.ts';
+import { createServer, type ServerOptions } from '../index.ts';
 import { resolveDataFilePath } from '../store.ts';
 import type { AuthUser, LearningSession, Tokens } from '../types.ts';
 
@@ -37,8 +40,8 @@ afterEach(async () => {
   await rm(tempDir, { recursive: true, force: true });
 });
 
-async function startServer(): Promise<void> {
-  server = createServer({ dataFile });
+async function startServer(options: Omit<ServerOptions, 'dataFile'> = {}): Promise<void> {
+  server = createServer({ dataFile, ...options });
   server.listen(0, '127.0.0.1');
   await new Promise<void>((resolve, reject) => {
     server?.once('listening', resolve);
@@ -47,6 +50,11 @@ async function startServer(): Promise<void> {
   const address = server.address();
   assert(address && typeof address === 'object');
   baseUrl = `http://127.0.0.1:${address.port}`;
+}
+
+async function restartServer(options: Omit<ServerOptions, 'dataFile'> = {}): Promise<void> {
+  await stopServer();
+  await startServer(options);
 }
 
 async function stopServer(): Promise<void> {
@@ -413,11 +421,11 @@ test('malformed JSON, unsupported content type, oversized body, and CORS are han
   assert.equal(options.headers.get('access-control-allow-origin'), '*');
   assert.equal(
     options.headers.get('access-control-allow-methods'),
-    'GET, POST, PUT, PATCH, OPTIONS'
+    'GET, POST, PUT, PATCH, DELETE, OPTIONS'
   );
   assert.equal(
     options.headers.get('access-control-allow-headers'),
-    'Content-Type, Authorization'
+    'Content-Type, Authorization, X-API-Key, X-Admin-Token'
   );
 });
 
@@ -491,8 +499,13 @@ test('existing health, docs, student, assessment, and OpenAPI routes remain avai
   assert.equal(docs.status, 200);
   assert.match(docs.body, /SwaggerUIBundle/);
   assert.equal(openapi.status, 200);
-  assert.equal(openapi.body.info.version, '0.3.0');
+  assert.equal(openapi.body.info.version, '0.4.0');
   assert.equal(openapi.body.components.securitySchemes.bearerAuth.scheme, 'bearer');
+  assert.equal(openapi.body.components.securitySchemes.apiKeyAuth.name, 'X-API-Key');
+  assert.equal(
+    openapi.body.components.securitySchemes.adminTokenAuth.name,
+    'X-Admin-Token'
+  );
   for (const path of [
     '/auth/register',
     '/auth/login',
@@ -504,6 +517,16 @@ test('existing health, docs, student, assessment, and OpenAPI routes remain avai
     '/sessions/{id}',
     '/student/reply',
     '/assessment/evaluate',
+    '/admin/api-keys',
+    '/admin/api-keys/{id}',
+    '/v1/usage',
+    '/v1/sessions',
+    '/v1/sessions/{id}',
+    '/v1/sessions/{id}/reply',
+    '/v1/sessions/{id}/complete',
+    '/v1/sessions/{id}/cancel',
+    '/v1/student/reply',
+    '/v1/assessment/evaluate',
   ]) {
     assert(openapi.body.paths[path], `Missing OpenAPI path ${path}`);
   }
@@ -606,4 +629,381 @@ test('resolveDataFilePath ignores blank env values and preserves explicit paths'
   assert.match(defaultResolved, /[\\/]server[\\/]data[\\/]lumiseal\.json$/);
   assert.equal(whitespaceResolved, defaultResolved);
   assert.equal(explicitResolved, dataFile);
+});
+
+test('admin api-key routes require configured admin token and enforce lifecycle', async () => {
+  const unconfigured = await request('/admin/api-keys', {
+    headers: { 'X-Admin-Token': 'anything' },
+  });
+  assert.equal(unconfigured.status, 503);
+
+  await restartServer({ adminToken: 'super-secret-admin-token-12345' });
+
+  const missingToken = await request('/admin/api-keys');
+  const wrongToken = await request('/admin/api-keys', {
+    headers: { 'X-Admin-Token': 'wrong-token' },
+  });
+  assert.equal(missingToken.status, 401);
+  assert.equal(wrongToken.status, 401);
+
+  const created = await request('/api/admin/api-keys', {
+    method: 'POST',
+    headers: { 'X-Admin-Token': 'super-secret-admin-token-12345' },
+    body: { name: 'RUAS Integration', dailyQuota: 50 },
+  });
+  assert.equal(created.status, 201);
+  const keyId = created.body.apiKey.id as string;
+  const rawKey = created.body.apiKey.apiKey as string;
+  const webhookSecret = created.body.apiKey.webhookSecret as string;
+  assert.match(rawKey, /^ls_live_/);
+  assert.match(webhookSecret, /^lsws_/);
+  assert.equal(created.body.apiKey.active, true);
+
+  const listed = await request('/admin/api-keys', {
+    headers: { 'X-Admin-Token': 'super-secret-admin-token-12345' },
+  });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.apiKeys.length, 1);
+  assert.equal(listed.body.apiKeys[0].id, keyId);
+  assert.equal(listed.body.apiKeys[0].apiKey, undefined);
+  assert.equal(listed.body.apiKeys[0].keyHash, undefined);
+  assert.equal(listed.body.apiKeys[0].webhookSecret, undefined);
+
+  const usageBeforeRevoke = await request('/v1/usage', {
+    headers: { 'X-API-Key': rawKey },
+  });
+  assert.equal(usageBeforeRevoke.status, 200);
+
+  const revoked = await request(`/admin/api-keys/${encodeURIComponent(keyId)}`, {
+    method: 'DELETE',
+    headers: { 'X-Admin-Token': 'super-secret-admin-token-12345' },
+  });
+  assert.equal(revoked.status, 200);
+  assert.equal(revoked.body.apiKey.active, false);
+
+  const usageAfterRevoke = await request('/v1/usage', {
+    headers: { 'X-API-Key': rawKey },
+  });
+  assert.equal(usageAfterRevoke.status, 401);
+});
+
+test('partner v1 endpoints enforce X-API-Key, daily quota, and WIB midnight reset', async () => {
+  let currentNowMs = Date.parse('2026-12-09T16:50:00.000Z'); // 23:50 WIB
+  await restartServer({
+    adminToken: 'admin-token-quota-test',
+    now: () => currentNowMs,
+  });
+
+  const missingKey = await request('/v1/usage');
+  const badKey = await request('/v1/usage', {
+    headers: { 'X-API-Key': 'ls_live_invalid_key_1234567890' },
+  });
+  assert.equal(missingKey.status, 401);
+  assert.equal(badKey.status, 401);
+
+  const created = await request('/admin/api-keys', {
+    method: 'POST',
+    headers: { 'X-Admin-Token': 'admin-token-quota-test' },
+    body: { name: 'Quota Partner', dailyQuota: 2 },
+  });
+  const apiKey = created.body.apiKey.apiKey as string;
+
+  const usage1 = await request('/v1/usage', {
+    headers: { 'X-API-Key': apiKey },
+  });
+  assert.equal(usage1.status, 200);
+  assert.equal(usage1.body.usage.usedToday, 0);
+  assert.equal(usage1.body.usage.remainingToday, 2);
+  assert.equal(usage1.body.usage.quotaDate, '2026-12-09');
+
+  const reply1 = await request('/api/v1/student/reply', {
+    headers: { 'X-API-Key': apiKey },
+    body: {
+      session: {
+        id: 'stateless-1',
+        topic: 'Banjir Perkotaan',
+        objectives: 'Menjelaskan penyebab banjir dan drainase.',
+        difficulty: 'Beginner',
+      },
+      messages: [],
+    },
+  });
+  assert.equal(reply1.status, 200);
+  assert.equal(reply1.headers.get('x-ratelimit-limit'), '2');
+  assert.equal(reply1.headers.get('x-ratelimit-remaining'), '1');
+
+  const eval1 = await request('/v1/assessment/evaluate', {
+    headers: { 'X-API-Key': apiKey },
+    body: {
+      session: {
+        id: 'stateless-1',
+        topic: 'Banjir Perkotaan',
+        objectives: 'Menjelaskan penyebab banjir dan drainase.',
+        difficulty: 'Beginner',
+      },
+      messages: [
+        {
+          id: 'm1',
+          sender: 'user',
+          text: 'Banjir terjadi karena curah hujan tinggi dan drainase tersumbat, contohnya selokan penuh sampah.',
+          createdAt: '2026-12-09T16:50:00.000Z',
+        },
+      ],
+    },
+  });
+  assert.equal(eval1.status, 200);
+  assert.equal(eval1.headers.get('x-ratelimit-remaining'), '0');
+
+  // Usage check never consumes quota, even when remaining is 0
+  const usageEmpty = await request('/v1/usage', {
+    headers: { 'X-API-Key': apiKey },
+  });
+  assert.equal(usageEmpty.status, 200);
+  assert.equal(usageEmpty.body.usage.remainingToday, 0);
+
+  const exceeded = await request('/v1/sessions', {
+    headers: { 'X-API-Key': apiKey },
+    body: { topic: 'Topik Over Quota', objectives: 'Harus ditolak 429' },
+  });
+  assert.equal(exceeded.status, 429);
+  assert.equal(exceeded.headers.get('x-ratelimit-remaining'), '0');
+  assert(Number(exceeded.headers.get('retry-after')) >= 1);
+
+  // Advance across midnight WIB (17:05 UTC = 00:05 WIB next day)
+  currentNowMs = Date.parse('2026-12-09T17:05:00.000Z');
+  const afterResetUsage = await request('/v1/usage', {
+    headers: { 'X-API-Key': apiKey },
+  });
+  assert.equal(afterResetUsage.status, 200);
+  assert.equal(afterResetUsage.body.usage.quotaDate, '2026-12-10');
+  assert.equal(afterResetUsage.body.usage.usedToday, 0);
+  assert.equal(afterResetUsage.body.usage.remainingToday, 2);
+
+  const afterResetCreate = await request('/v1/sessions', {
+    headers: { 'X-API-Key': apiKey },
+    body: { topic: 'Topik Hari Baru', objectives: 'Berhasil setelah reset WIB' },
+  });
+  assert.equal(afterResetCreate.status, 201);
+});
+
+test('partner managed session lifecycle, RUAS misconception codes, isolation, and HMAC webhook', async () => {
+  let currentNowMs = Date.parse('2026-12-09T10:00:00.000Z');
+  const deliveries: { url: string; headers: Record<string, string>; rawBody: string }[] = [];
+
+  await restartServer({
+    adminToken: 'admin-token-sessions',
+    publicUrl: 'https://navyseal.stei.site',
+    now: () => currentNowMs,
+    webhookFetch: async (input, init) => {
+      const headersRecord: Record<string, string> = {};
+      if (init?.headers && typeof init.headers === 'object') {
+        for (const [k, v] of Object.entries(init.headers as Record<string, string>)) {
+          headersRecord[k.toLowerCase()] = String(v);
+        }
+      }
+      deliveries.push({
+        url: String(input),
+        headers: headersRecord,
+        rawBody: String(init?.body ?? ''),
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    },
+  });
+
+  const keyARes = await request('/admin/api-keys', {
+    method: 'POST',
+    headers: { 'X-Admin-Token': 'admin-token-sessions' },
+    body: { name: 'RUAS' },
+  });
+  const keyBRes = await request('/admin/api-keys', {
+    method: 'POST',
+    headers: { 'X-Admin-Token': 'admin-token-sessions' },
+    body: { name: 'Other Group' },
+  });
+  const keyA = keyARes.body.apiKey.apiKey as string;
+  const webhookSecretA = keyARes.body.apiKey.webhookSecret as string;
+  const keyB = keyBRes.body.apiKey.apiKey as string;
+
+  const created = await request('/api/v1/sessions', {
+    headers: { 'X-API-Key': keyA },
+    body: {
+      participantRef: 'ruas-user-42',
+      guideVersion: 'v1.0',
+      guidePdfUrl: 'https://antislop.stei.fun/panduan.pdf',
+      keyConcepts: ['incident_type', 'severity'],
+      callbackUrl: 'https://antislop-int.stei.fun/api/webhooks/lumiseal',
+      expiresInMinutes: 30,
+    },
+  });
+  assert.equal(created.status, 201);
+  const sessionId = created.body.session.id as string;
+  assert.equal(created.body.session.status, 'pending');
+  assert.equal(created.body.session.score, null);
+  assert.deepEqual(created.body.session.misconceptionCodes, []);
+  assert.equal(created.body.session.hasCallback, true);
+  assert.match(created.body.session.sessionUrl, /^https:\/\/navyseal\.stei\.site\/partner-session\/psess_/);
+
+  // Key B cannot see or mutate Key A's session
+  const isolatedGet = await request(`/v1/sessions/${sessionId}`, {
+    headers: { 'X-API-Key': keyB },
+  });
+  const isolatedList = await request('/v1/sessions', {
+    headers: { 'X-API-Key': keyB },
+  });
+  assert.equal(isolatedGet.status, 404);
+  assert.equal(isolatedList.status, 200);
+  assert.equal(isolatedList.body.sessions.length, 0);
+
+  // Explain incident_type only, omit severity so severity stays in misconceptionCodes
+  const replyRes = await request(`/v1/sessions/${sessionId}/reply`, {
+    headers: { 'X-API-Key': keyA },
+    body: {
+      text: 'Dalam panduan RUAS, jenis kejadian dibagi menjadi flood, traffic, dan obstacle misalnya genangan air di jalan.',
+    },
+  });
+  assert.equal(replyRes.status, 200);
+  assert.equal(replyRes.body.session.messages.length, 2);
+  assert.equal(replyRes.body.reply.replyType.length > 0, true);
+
+  const completed = await request(`/v1/sessions/${sessionId}/complete`, {
+    method: 'POST',
+    headers: { 'X-API-Key': keyA },
+  });
+  assert.equal(completed.status, 200);
+  assert.equal(completed.body.session.status, 'completed');
+  assert.equal(typeof completed.body.session.score, 'number');
+  assert.deepEqual(completed.body.session.misconceptionCodes, ['severity']);
+  assert.equal(completed.body.webhookDelivery.attempted, true);
+  assert.equal(completed.body.webhookDelivery.ok, true);
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0].url, 'https://antislop-int.stei.fun/api/webhooks/lumiseal');
+  assert.equal(deliveries[0].headers['x-lumiseal-event'], 'session.completed');
+
+  const expectedSig = signWebhookPayload(deliveries[0].rawBody, webhookSecretA);
+  const actualSig = deliveries[0].headers['x-lumiseal-signature'];
+  assert.equal(
+    timingSafeEqual(Buffer.from(actualSig), Buffer.from(expectedSig)),
+    true
+  );
+
+  // Idempotent second complete does not send duplicate webhook
+  const completedAgain = await request(`/v1/sessions/${sessionId}/complete`, {
+    method: 'POST',
+    headers: { 'X-API-Key': keyA },
+  });
+  assert.equal(completedAgain.status, 200);
+  assert.equal(deliveries.length, 1);
+
+  // Completed session rejects reply and cancel
+  const replyAfterDone = await request(`/v1/sessions/${sessionId}/reply`, {
+    headers: { 'X-API-Key': keyA },
+    body: { text: 'Tambahan terlambat' },
+  });
+  const cancelAfterDone = await request(`/v1/sessions/${sessionId}/cancel`, {
+    method: 'POST',
+    headers: { 'X-API-Key': keyA },
+  });
+  assert.equal(replyAfterDone.status, 409);
+  assert.equal(cancelAfterDone.status, 409);
+
+  // Create a second session to verify cancel + expiry behavior
+  const session2 = await request('/v1/sessions', {
+    headers: { 'X-API-Key': keyA },
+    body: { topic: 'Uji Cancel', objectives: 'Uji pembatalan', expiresInMinutes: 10 },
+  });
+  const s2Id = session2.body.session.id as string;
+  const cancelled = await request(`/v1/sessions/${s2Id}/cancel`, {
+    method: 'POST',
+    headers: { 'X-API-Key': keyA },
+  });
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.body.session.status, 'cancelled');
+
+  const replyCancelled = await request(`/v1/sessions/${s2Id}/reply`, {
+    headers: { 'X-API-Key': keyA },
+    body: { text: 'Halo' },
+  });
+  assert.equal(replyCancelled.status, 409);
+
+  // Create a third session and advance clock past expiry
+  const session3 = await request('/v1/sessions', {
+    headers: { 'X-API-Key': keyA },
+    body: { topic: 'Uji Expired', objectives: 'Uji kedaluwarsa', expiresInMinutes: 5 },
+  });
+  const s3Id = session3.body.session.id as string;
+  currentNowMs += 6 * 60_000;
+  const replyExpired = await request(`/v1/sessions/${s3Id}/reply`, {
+    headers: { 'X-API-Key': keyA },
+    body: { text: 'Terlambat' },
+  });
+  const completeExpired = await request(`/v1/sessions/${s3Id}/complete`, {
+    method: 'POST',
+    headers: { 'X-API-Key': keyA },
+  });
+  assert.equal(replyExpired.status, 409);
+  assert.equal(completeExpired.status, 409);
+});
+
+test('JsonStore loads legacy v0.3.0 data without apiKeys/partnerSessions and supports CLI key management', async () => {
+  await stopServer();
+  await writeFile(
+    dataFile,
+    JSON.stringify({
+      version: 1,
+      users: [],
+      accessTokens: [],
+      refreshTokens: [],
+      sessions: [],
+    }),
+    'utf8'
+  );
+
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  const io = {
+    stdout: (line: string) => stdout.push(line),
+    stderr: (line: string) => stderr.push(line),
+  };
+
+  const createExit = await runApiKeysCli(
+    ['create', '--name', 'CLI Partner', '--quota', '250', '--data-file', dataFile],
+    io
+  );
+  assert.equal(createExit, 0, stderr.join('\n'));
+  const apiKeyLine = stdout.find((line) => line.startsWith('API Key:'));
+  const idLine = stdout.find((line) => line.startsWith('ID:'));
+  assert(apiKeyLine && idLine);
+  const rawKey = apiKeyLine.replace('API Key:', '').trim();
+  const keyId = idLine.replace('ID:', '').trim();
+
+  const listStdout: string[] = [];
+  const listExit = await runApiKeysCli(
+    ['list', '--data-file', dataFile],
+    { stdout: (line) => listStdout.push(line), stderr: (line) => stderr.push(line) }
+  );
+  assert.equal(listExit, 0);
+  assert.match(listStdout.join('\n'), /CLI Partner/);
+
+  await startServer();
+  const usageRes = await request('/v1/usage', {
+    headers: { 'X-API-Key': rawKey },
+  });
+  assert.equal(usageRes.status, 200);
+  assert.equal(usageRes.body.usage.dailyQuota, 250);
+
+  const revokeExit = await runApiKeysCli(
+    ['revoke', keyId, '--data-file', dataFile],
+    io
+  );
+  assert.equal(revokeExit, 0);
+
+  await restartServer();
+  const afterRevoke = await request('/v1/usage', {
+    headers: { 'X-API-Key': rawKey },
+  });
+  assert.equal(afterRevoke.status, 401);
+
+  const stored = JSON.parse(await readFile(dataFile, 'utf8'));
+  assert.equal(stored.apiKeys.length, 1);
+  assert.equal(Array.isArray(stored.partnerSessions), true);
 });

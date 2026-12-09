@@ -10,8 +10,8 @@ LumiSeal adalah aplikasi mobile React Native/Expo untuk belajar dengan mengajari
 - Chat dan penilaian menggunakan API LumiSeal dengan timeout, validasi respons, satu refresh + satu retry pada HTTP 401, serta fallback lokal yang ditampilkan kepada pengguna untuk kegagalan jaringan/server.
 - Perubahan offline disimpan dalam cache perangkat dan antrean sinkronisasi. Data cache dibersihkan saat logout dan tidak dipakai lintas akun. Penolakan auth/401 membersihkan sesi; kegagalan jaringan sementara tidak menghapus cache.
 - Pemilihan beberapa PDF dan deduplikasi tersedia. Isi PDF belum diparsing/digunakan sebagai konteks; URI lokal tidak dikirim sebagai dokumen persisten.
-- `eas.json` menyediakan profile APK `preview`, tetapi artefak APK belum dibangun.
-- Integrasi minimal dua API kelompok lain masih menunggu base URL/OpenAPI dan kredensial mereka.
+- Profile `preview` pada `eas.json` menyediakan APK, tetapi artefak APK belum dibangun.
+- Backend Open Host Service (`/api/v1/*`) dengan `X-API-Key`, kuota harian, manajemen key CLI/admin, dan webhook HMAC-SHA256 sudah tersedia untuk kelompok mitra (lihat `docs/PARTNER_API.md`). Integrasi LumiSeal mengonsumsi API kelompok lain masih dapat ditambahkan berikutnya.
 
 ## Menjalankan aplikasi dan API lokal
 
@@ -103,14 +103,16 @@ API produksi yang sudah terverifikasi sebelumnya tetap berada di:
 - `POST /student/reply`
 - `POST /assessment/evaluate`
 
-Implementasi backend di repository sekarang menggunakan **OpenAPI 0.3.0** dan menambahkan:
+Implementasi backend di repository sekarang menggunakan **OpenAPI 0.4.0** dan menambahkan:
 
 - `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`
 - `GET /auth/me`
 - `GET/PATCH /profile`
 - `GET /sessions`, `GET/PUT /sessions/:id`
+- `POST/GET /admin/api-keys`, `DELETE /admin/api-keys/:id` (atau lewat CLI `npm run api-key`)
+- `GET /v1/usage`, `POST/GET /v1/sessions`, `GET /v1/sessions/:id`, `POST /v1/sessions/:id/{reply,complete,cancel}`, `POST /v1/student/reply`, `POST /v1/assessment/evaluate` (`X-API-Key`)
 
-Endpoint baru tersebut belum dideploy ke origin produksi. Jalankan backend lokal untuk pengembangan, lalu deploy v0.3.0 sebelum menggunakan autentikasi pada build produksi. Origin API menggunakan port 80; aaPanel pada port 1122 adalah panel administrasi dan bukan target tunnel/API publik.
+Endpoint baru tersebut belum dideploy ke origin produksi. Jalankan backend lokal untuk pengembangan, lalu deploy v0.4.0 sebelum menggunakan autentikasi atau Partner API pada build produksi. Origin API menggunakan port 80; aaPanel pada port 1122 adalah panel administrasi dan bukan target tunnel/API publik.
 
 ## Build APK
 

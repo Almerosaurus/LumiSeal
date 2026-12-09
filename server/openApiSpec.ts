@@ -26,14 +26,16 @@ const AUTH_RESPONSE = {
 };
 
 const BEARER = [{ bearerAuth: [] }];
+const API_KEY = [{ apiKeyAuth: [] }];
+const ADMIN_TOKEN = [{ adminTokenAuth: [] }];
 
 export const OPENAPI_SPEC = {
   openapi: '3.0.3',
   info: {
     title: 'LumiSeal API',
-    version: '0.3.0',
+    version: '0.4.0',
     description:
-      'API untuk LumiSeal (Learning by Teaching): autentikasi, profil, sesi belajar, interaksi murid AI (Lumi), dan evaluasi penjelasan. Semua endpoint juga tersedia dengan prefix /api.',
+      'API untuk LumiSeal (Learning by Teaching): autentikasi, profil, sesi belajar, interaksi murid AI (Lumi), evaluasi penjelasan, serta Partner Open Host Service (/api/v1) dengan X-API-Key. Semua endpoint juga tersedia dengan prefix /api.',
   },
   servers: [
     {
@@ -280,10 +282,263 @@ export const OPENAPI_SPEC = {
         },
       },
     },
+    '/admin/api-keys': {
+      get: {
+        summary: 'Daftar API key mitra (admin)',
+        security: ADMIN_TOKEN,
+        responses: {
+          '200': JSON_RESPONSE('Daftar API key', {
+            type: 'object',
+            required: ['apiKeys'],
+            properties: {
+              apiKeys: {
+                type: 'array',
+                items: { $ref: '#/components/schemas/PublicApiKey' },
+              },
+            },
+          }),
+          '401': ERROR_RESPONSES['401'],
+          '503': JSON_RESPONSE('Admin API belum dikonfigurasi', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+      post: {
+        summary: 'Buat API key baru untuk kelompok mitra (admin)',
+        security: ADMIN_TOKEN,
+        requestBody: JSON_BODY({
+          type: 'object',
+          required: ['name'],
+          properties: {
+            name: { type: 'string', minLength: 2, maxLength: 100, example: 'RUAS Integration' },
+            dailyQuota: { type: 'integer', minimum: 1, maximum: 100000, default: 1000 },
+          },
+        }),
+        responses: {
+          '201': JSON_RESPONSE('API key dibuat (secret tampil sekali)', {
+            type: 'object',
+            required: ['apiKey'],
+            properties: { apiKey: { $ref: '#/components/schemas/CreatedApiKey' } },
+          }),
+          '400': ERROR_RESPONSES['400'],
+          '401': ERROR_RESPONSES['401'],
+          '503': JSON_RESPONSE('Admin API belum dikonfigurasi', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/admin/api-keys/{id}': {
+      parameters: [
+        {
+          name: 'id',
+          in: 'path',
+          required: true,
+          schema: { type: 'string', maxLength: 128 },
+        },
+      ],
+      delete: {
+        summary: 'Cabut API key mitra (admin)',
+        security: ADMIN_TOKEN,
+        responses: {
+          '200': JSON_RESPONSE('API key dicabut', {
+            type: 'object',
+            required: ['apiKey'],
+            properties: { apiKey: { $ref: '#/components/schemas/PublicApiKey' } },
+          }),
+          '401': ERROR_RESPONSES['401'],
+          '404': JSON_RESPONSE('API key tidak ditemukan', { $ref: '#/components/schemas/Error' }),
+          '503': JSON_RESPONSE('Admin API belum dikonfigurasi', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/v1/usage': {
+      get: {
+        summary: 'Cek pemakaian dan sisa kuota harian X-API-Key (tidak mengurangi kuota)',
+        security: API_KEY,
+        responses: {
+          '200': JSON_RESPONSE('Statistik kuota API key', {
+            type: 'object',
+            required: ['usage'],
+            properties: { usage: { $ref: '#/components/schemas/ApiKeyUsage' } },
+          }),
+          '401': ERROR_RESPONSES['401'],
+        },
+      },
+    },
+    '/v1/sessions': {
+      get: {
+        summary: 'Daftar sesi mitra milik API key pemanggil',
+        security: API_KEY,
+        parameters: [
+          { name: 'participantRef', in: 'query', required: false, schema: { type: 'string' } },
+          { name: 'status', in: 'query', required: false, schema: { type: 'string', enum: ['pending', 'completed', 'cancelled'] } },
+        ],
+        responses: {
+          '200': JSON_RESPONSE('Daftar sesi mitra', {
+            type: 'object',
+            required: ['sessions'],
+            properties: {
+              sessions: {
+                type: 'array',
+                items: { $ref: '#/components/schemas/PartnerSession' },
+              },
+            },
+          }),
+          '400': ERROR_RESPONSES['400'],
+          '401': ERROR_RESPONSES['401'],
+          '429': JSON_RESPONSE('Kuota harian habis', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+      post: {
+        summary: 'Buat sesi belajar/sertifikasi baru untuk mitra',
+        security: API_KEY,
+        requestBody: JSON_BODY({
+          type: 'object',
+          properties: {
+            participantRef: { type: 'string', maxLength: 128, description: 'ID peserta di sistem mitra (tanpa PII)' },
+            reference: { type: 'string', maxLength: 128, description: 'Alias opsional untuk participantRef' },
+            topic: { type: 'string', maxLength: 200 },
+            objectives: { type: 'string', maxLength: 5000 },
+            difficulty: { type: 'string', enum: ['Beginner', 'Intermediate', 'Advanced'], default: 'Beginner' },
+            guideVersion: { type: 'string', maxLength: 64 },
+            guidePdfUrl: { type: 'string', format: 'uri', maxLength: 2048 },
+            keyConcepts: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 64 } },
+            callbackUrl: { type: 'string', format: 'uri', maxLength: 2048 },
+            expiresInMinutes: { type: 'integer', minimum: 5, maximum: 1440, default: 30 },
+          },
+        }),
+        responses: {
+          '201': JSON_RESPONSE('Sesi mitra dibuat', {
+            type: 'object',
+            required: ['session'],
+            properties: { session: { $ref: '#/components/schemas/PartnerSession' } },
+          }),
+          '400': ERROR_RESPONSES['400'],
+          '401': ERROR_RESPONSES['401'],
+          '429': JSON_RESPONSE('Kuota harian habis', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/v1/sessions/{id}': {
+      parameters: [
+        { name: 'id', in: 'path', required: true, schema: { type: 'string', maxLength: 128 } },
+      ],
+      get: {
+        summary: 'Ambil status dan hasil satu sesi mitra',
+        security: API_KEY,
+        responses: {
+          '200': JSON_RESPONSE('Detail sesi mitra', {
+            type: 'object',
+            required: ['session'],
+            properties: { session: { $ref: '#/components/schemas/PartnerSession' } },
+          }),
+          '401': ERROR_RESPONSES['401'],
+          '404': JSON_RESPONSE('Sesi tidak ditemukan', { $ref: '#/components/schemas/Error' }),
+          '429': JSON_RESPONSE('Kuota harian habis', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/v1/sessions/{id}/reply': {
+      parameters: [
+        { name: 'id', in: 'path', required: true, schema: { type: 'string', maxLength: 128 } },
+      ],
+      post: {
+        summary: 'Kirim penjelasan peserta dan dapatkan balasan Lumi pada sesi mitra',
+        security: API_KEY,
+        requestBody: JSON_BODY({
+          type: 'object',
+          required: ['text'],
+          properties: { text: { type: 'string', maxLength: 20000 } },
+        }),
+        responses: {
+          '200': JSON_RESPONSE('Balasan Lumi dan sesi terbaru', {
+            type: 'object',
+            required: ['reply', 'session'],
+            properties: {
+              reply: { $ref: '#/components/schemas/StudentReply' },
+              session: { $ref: '#/components/schemas/PartnerSession' },
+            },
+          }),
+          '400': ERROR_RESPONSES['400'],
+          '401': ERROR_RESPONSES['401'],
+          '404': JSON_RESPONSE('Sesi tidak ditemukan', { $ref: '#/components/schemas/Error' }),
+          '409': JSON_RESPONSE('Sesi tidak lagi aktif atau sudah kedaluwarsa', { $ref: '#/components/schemas/Error' }),
+          '429': JSON_RESPONSE('Kuota harian habis', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/v1/sessions/{id}/complete': {
+      parameters: [
+        { name: 'id', in: 'path', required: true, schema: { type: 'string', maxLength: 128 } },
+      ],
+      post: {
+        summary: 'Selesaikan sesi mitra, hitung skor & miskonsepsi, dan kirim webhook bertanda tangan',
+        security: API_KEY,
+        responses: {
+          '200': JSON_RESPONSE('Sesi selesai dievaluasi', {
+            type: 'object',
+            required: ['session', 'webhookDelivery'],
+            properties: {
+              session: { $ref: '#/components/schemas/PartnerSession' },
+              webhookDelivery: { $ref: '#/components/schemas/WebhookDeliveryResult' },
+            },
+          }),
+          '401': ERROR_RESPONSES['401'],
+          '404': JSON_RESPONSE('Sesi tidak ditemukan', { $ref: '#/components/schemas/Error' }),
+          '409': JSON_RESPONSE('Sesi dibatalkan atau kedaluwarsa', { $ref: '#/components/schemas/Error' }),
+          '429': JSON_RESPONSE('Kuota harian habis', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/v1/sessions/{id}/cancel': {
+      parameters: [
+        { name: 'id', in: 'path', required: true, schema: { type: 'string', maxLength: 128 } },
+      ],
+      post: {
+        summary: 'Batalkan sesi mitra yang masih pending',
+        security: API_KEY,
+        responses: {
+          '200': JSON_RESPONSE('Sesi dibatalkan', {
+            type: 'object',
+            required: ['session'],
+            properties: { session: { $ref: '#/components/schemas/PartnerSession' } },
+          }),
+          '401': ERROR_RESPONSES['401'],
+          '404': JSON_RESPONSE('Sesi tidak ditemukan', { $ref: '#/components/schemas/Error' }),
+          '409': JSON_RESPONSE('Sesi yang sudah selesai tidak dapat dibatalkan', { $ref: '#/components/schemas/Error' }),
+          '429': JSON_RESPONSE('Kuota harian habis', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/v1/student/reply': {
+      post: {
+        summary: 'Endpoint stateless balasan murid AI Lumi (dengan X-API-Key)',
+        security: API_KEY,
+        requestBody: JSON_BODY({ $ref: '#/components/schemas/SessionRequest' }),
+        responses: {
+          '200': JSON_RESPONSE('Balasan Lumi berhasil dibuat', { $ref: '#/components/schemas/StudentReply' }),
+          '400': ERROR_RESPONSES['400'],
+          '401': ERROR_RESPONSES['401'],
+          '429': JSON_RESPONSE('Kuota harian habis', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/v1/assessment/evaluate': {
+      post: {
+        summary: 'Endpoint stateless evaluasi penjelasan (dengan X-API-Key)',
+        security: API_KEY,
+        requestBody: JSON_BODY({ $ref: '#/components/schemas/SessionRequest' }),
+        responses: {
+          '200': JSON_RESPONSE('Hasil penilaian', { $ref: '#/components/schemas/Assessment' }),
+          '400': ERROR_RESPONSES['400'],
+          '401': ERROR_RESPONSES['401'],
+          '429': JSON_RESPONSE('Kuota harian habis', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
   },
   components: {
     securitySchemes: {
       bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'Opaque' },
+      apiKeyAuth: { type: 'apiKey', in: 'header', name: 'X-API-Key' },
+      adminTokenAuth: { type: 'apiKey', in: 'header', name: 'X-Admin-Token' },
     },
     schemas: {
       Error: {
@@ -419,6 +674,88 @@ export const OPENAPI_SPEC = {
             type: 'string',
             enum: ['clarify', 'probe-deeper', 'ask-example', 'check-understanding', 'wrap-up'],
           },
+        },
+      },
+      PublicApiKey: {
+        type: 'object',
+        required: ['id', 'name', 'keyPrefix', 'dailyQuota', 'usageDate', 'usageCount', 'totalRequests', 'createdAt', 'active'],
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          keyPrefix: { type: 'string' },
+          dailyQuota: { type: 'integer' },
+          usageDate: { type: 'string', example: '2026-12-09' },
+          usageCount: { type: 'integer' },
+          totalRequests: { type: 'integer' },
+          createdAt: { type: 'string', format: 'date-time' },
+          lastUsedAt: { type: 'string', format: 'date-time' },
+          revokedAt: { type: 'string', format: 'date-time' },
+          active: { type: 'boolean' },
+        },
+      },
+      CreatedApiKey: {
+        allOf: [
+          { $ref: '#/components/schemas/PublicApiKey' },
+          {
+            type: 'object',
+            required: ['apiKey', 'webhookSecret'],
+            properties: {
+              apiKey: { type: 'string' },
+              webhookSecret: { type: 'string' },
+            },
+          },
+        ],
+      },
+      ApiKeyUsage: {
+        type: 'object',
+        required: ['keyId', 'name', 'keyPrefix', 'dailyQuota', 'usedToday', 'remainingToday', 'totalRequests', 'quotaDate', 'resetsAt'],
+        properties: {
+          keyId: { type: 'string' },
+          name: { type: 'string' },
+          keyPrefix: { type: 'string' },
+          dailyQuota: { type: 'integer' },
+          usedToday: { type: 'integer' },
+          remainingToday: { type: 'integer' },
+          totalRequests: { type: 'integer' },
+          quotaDate: { type: 'string', example: '2026-12-09' },
+          resetsAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      PartnerSession: {
+        type: 'object',
+        required: ['id', 'partnerKeyId', 'topic', 'objectives', 'difficulty', 'keyConcepts', 'hasCallback', 'status', 'sessionUrl', 'isExpired', 'expiresAt', 'createdAt', 'updatedAt', 'messages', 'assessment', 'score', 'misconceptionCodes'],
+        properties: {
+          id: { type: 'string', example: 'psess_123' },
+          partnerKeyId: { type: 'string' },
+          participantRef: { type: 'string' },
+          topic: { type: 'string' },
+          objectives: { type: 'string' },
+          difficulty: { type: 'string', enum: ['Beginner', 'Intermediate', 'Advanced'] },
+          guideVersion: { type: 'string' },
+          guidePdfUrl: { type: 'string', format: 'uri' },
+          keyConcepts: { type: 'array', items: { type: 'string' } },
+          hasCallback: { type: 'boolean' },
+          status: { type: 'string', enum: ['pending', 'completed', 'cancelled'] },
+          sessionUrl: { type: 'string', format: 'uri' },
+          isExpired: { type: 'boolean' },
+          expiresAt: { type: 'string', format: 'date-time' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+          completedAt: { type: 'string', format: 'date-time' },
+          messages: { type: 'array', items: { $ref: '#/components/schemas/ChatMessage' } },
+          assessment: { nullable: true, allOf: [{ $ref: '#/components/schemas/Assessment' }] },
+          score: { type: 'number', nullable: true, minimum: 0, maximum: 100 },
+          misconceptionCodes: { type: 'array', items: { type: 'string' } },
+        },
+      },
+      WebhookDeliveryResult: {
+        type: 'object',
+        required: ['attempted', 'ok'],
+        properties: {
+          attempted: { type: 'boolean' },
+          ok: { type: 'boolean' },
+          status: { type: 'integer' },
+          error: { type: 'string' },
         },
       },
     },

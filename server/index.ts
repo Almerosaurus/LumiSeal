@@ -1,6 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  buildUsage,
+  computeMisconceptionCodes,
+  deliverSessionWebhook,
+  extractApiKeyHeader,
+  generateApiKeyRecord,
+  getWibDateInfo,
+  publicApiKey,
+  publicPartnerSession,
+  verifyAdminToken,
+} from './apiKeys.ts';
 import {
   createUser,
   hashPassword,
@@ -12,15 +24,26 @@ import {
 import { getSwaggerHtml, OPENAPI_SPEC } from './openApiSpec.ts';
 import { evaluateTranscript, generateStudentReply } from './personaEngine.ts';
 import { JsonStore } from './store.ts';
-import type { AuthUser, Tokens } from './types.ts';
+import type {
+  ApiKeyRecord,
+  AuthUser,
+  ChatMessage,
+  PartnerSessionRecord,
+  PartnerSessionStatus,
+  Tokens,
+  WebhookDeliveryResult,
+} from './types.ts';
 import {
   asRecord,
   HttpError,
   normalizeEmail,
+  validateApiKeyCreate,
   validateLearningSession,
   validateLoginPassword,
   validateMessage,
   validateName,
+  validatePartnerReplyInput,
+  validatePartnerSessionCreate,
   validatePassword,
   validateProfilePatch,
   validateSessionContext,
@@ -34,15 +57,26 @@ const PORT =
     : 80;
 const HOST = process.env.HOST?.trim() || '0.0.0.0';
 const MAX_JSON_BYTES = 1_000_000;
+const DEFAULT_PUBLIC_URL = 'https://navyseal.stei.site';
 
 export interface ServerOptions {
   dataFile?: string;
+  adminToken?: string;
+  publicUrl?: string;
+  webhookFetch?: typeof fetch;
+  now?: () => number;
 }
 
 function setCorsHeaders(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader(
+    'Access-Control-Allow-Methods',
+    'GET, POST, PUT, PATCH, DELETE, OPTIONS'
+  );
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-API-Key, X-Admin-Token'
+  );
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -112,6 +146,97 @@ function normalizedPath(req: IncomingMessage): string {
 
 export function createServer(options: ServerOptions = {}): http.Server {
   const store = new JsonStore(options.dataFile);
+  const now = options.now ?? (() => Date.now());
+  const webhookFetch = options.webhookFetch ?? fetch;
+  const publicUrl = (
+    options.publicUrl ??
+    process.env.LUMISEAL_PUBLIC_URL?.trim() ??
+    DEFAULT_PUBLIC_URL
+  ).replace(/\/+$/, '');
+
+  function assertAdmin(req: IncomingMessage): void {
+    const configuredToken =
+      options.adminToken?.trim() ?? process.env.LUMISEAL_ADMIN_TOKEN?.trim();
+    if (!configuredToken) {
+      throw new HttpError(
+        503,
+        'Admin API is not configured. Use npm run api-key CLI or set LUMISEAL_ADMIN_TOKEN.'
+      );
+    }
+
+    const headerRaw = req.headers['x-admin-token'];
+    const headerToken = Array.isArray(headerRaw) ? headerRaw[0] : headerRaw;
+    let provided = typeof headerToken === 'string' ? headerToken.trim() : '';
+
+    if (!provided && typeof req.headers.authorization === 'string') {
+      const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization.trim());
+      if (bearer) provided = bearer[1].trim();
+    }
+
+    if (!verifyAdminToken(provided, configuredToken)) {
+      throw new HttpError(401, 'Unauthorized admin token.');
+    }
+  }
+
+  function applyRateLimitHeaders(
+    res: ServerResponse,
+    limit: number,
+    remaining: number,
+    resetsAt: string
+  ): void {
+    res.setHeader('X-RateLimit-Limit', String(limit));
+    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, remaining)));
+    res.setHeader('X-RateLimit-Reset', resetsAt);
+  }
+
+  async function authenticateApiKey(
+    req: IncomingMessage,
+    res: ServerResponse,
+    consumeQuota: boolean
+  ): Promise<ApiKeyRecord> {
+    const rawKey = extractApiKeyHeader(req.headers);
+    const keyHash = hashToken(rawKey);
+    const currentMs = now();
+    const wib = getWibDateInfo(currentMs);
+
+    if (!consumeQuota) {
+      const record = await store.read((data) =>
+        data.apiKeys.find((candidate) => candidate.keyHash === keyHash)
+      );
+      if (!record || record.revokedAt) {
+        throw new HttpError(401, 'Invalid or revoked API key.');
+      }
+      const usage = buildUsage(record, currentMs);
+      applyRateLimitHeaders(res, usage.dailyQuota, usage.remainingToday, wib.resetsAt);
+      return record;
+    }
+
+    return store.mutate((data) => {
+      const record = data.apiKeys.find(
+        (candidate) => candidate.keyHash === keyHash
+      );
+      if (!record || record.revokedAt) {
+        throw new HttpError(401, 'Invalid or revoked API key.');
+      }
+      if (record.usageDate !== wib.quotaDate) {
+        record.usageDate = wib.quotaDate;
+        record.usageCount = 0;
+      }
+      if (record.usageCount >= record.dailyQuota) {
+        applyRateLimitHeaders(res, record.dailyQuota, 0, wib.resetsAt);
+        res.setHeader('Retry-After', String(wib.retryAfterSeconds));
+        throw new HttpError(429, 'Daily API key quota exceeded.');
+      }
+
+      record.usageCount += 1;
+      record.totalRequests += 1;
+      record.lastUsedAt = new Date(currentMs).toISOString();
+
+      const remaining = Math.max(0, record.dailyQuota - record.usageCount);
+      applyRateLimitHeaders(res, record.dailyQuota, remaining, wib.resetsAt);
+      return record;
+    });
+  }
 
   async function authenticatedUser(req: IncomingMessage): Promise<AuthUser> {
     const tokenHash = hashToken(bearerToken(req));
@@ -361,6 +486,386 @@ export function createServer(options: ServerOptions = {}): http.Server {
         const messages = body.messages.map(validateMessage);
         const assessment = await evaluateTranscript(session, messages);
         sendJson(res, 200, assessment);
+        return;
+      }
+
+      if (method === 'POST' && path === '/admin/api-keys') {
+        assertAdmin(req);
+        const input = validateApiKeyCreate(await readJsonBody(req));
+        const { record, created } = generateApiKeyRecord({
+          name: input.name,
+          dailyQuota: input.dailyQuota,
+          nowMs: now(),
+        });
+        await store.mutate((data) => {
+          data.apiKeys.push(record);
+        });
+        sendJson(res, 201, { apiKey: created });
+        return;
+      }
+
+      if (method === 'GET' && path === '/admin/api-keys') {
+        assertAdmin(req);
+        const apiKeys = await store.read((data) =>
+          data.apiKeys.map((record) => publicApiKey(record))
+        );
+        sendJson(res, 200, { apiKeys });
+        return;
+      }
+
+      const adminKeyMatch = /^\/admin\/api-keys\/([^/]+)$/.exec(path);
+      if (adminKeyMatch && method === 'DELETE') {
+        assertAdmin(req);
+        let keyId: string;
+        try {
+          keyId = decodeURIComponent(adminKeyMatch[1]);
+        } catch {
+          throw new HttpError(400, 'Invalid API key id.');
+        }
+        if (!keyId || keyId.length > 128) {
+          throw new HttpError(400, 'Invalid API key id.');
+        }
+        const revoked = await store.mutate((data) => {
+          const record = data.apiKeys.find((candidate) => candidate.id === keyId);
+          if (!record) throw new HttpError(404, 'API key not found.');
+          if (!record.revokedAt) {
+            record.revokedAt = new Date(now()).toISOString();
+          }
+          return publicApiKey(record);
+        });
+        sendJson(res, 200, { apiKey: revoked });
+        return;
+      }
+
+      if (method === 'GET' && path === '/v1/usage') {
+        const keyRecord = await authenticateApiKey(req, res, false);
+        sendJson(res, 200, { usage: buildUsage(keyRecord, now()) });
+        return;
+      }
+
+      if (method === 'POST' && path === '/v1/student/reply') {
+        await authenticateApiKey(req, res, true);
+        const body = asRecord(await readJsonBody(req));
+        if (!body.session || !Array.isArray(body.messages)) {
+          throw new HttpError(400, 'Payload session dan messages wajib diisi.');
+        }
+        if (body.messages.length > 1000) throw new HttpError(400, 'Invalid request.');
+        const session = validateSessionContext(body.session);
+        const messages = body.messages.map(validateMessage);
+        const reply = await generateStudentReply(session, messages);
+        sendJson(res, 200, reply);
+        return;
+      }
+
+      if (method === 'POST' && path === '/v1/assessment/evaluate') {
+        await authenticateApiKey(req, res, true);
+        const body = asRecord(await readJsonBody(req));
+        if (!body.session || !Array.isArray(body.messages)) {
+          throw new HttpError(400, 'Payload session dan messages wajib diisi.');
+        }
+        if (body.messages.length > 1000) throw new HttpError(400, 'Invalid request.');
+        const session = validateSessionContext(body.session);
+        const messages = body.messages.map(validateMessage);
+        const assessment = await evaluateTranscript(session, messages);
+        sendJson(res, 200, assessment);
+        return;
+      }
+
+      if (method === 'POST' && path === '/v1/sessions') {
+        const keyRecord = await authenticateApiKey(req, res, true);
+        const input = validatePartnerSessionCreate(await readJsonBody(req));
+        const currentMs = now();
+        const nowIso = new Date(currentMs).toISOString();
+        const expiresAt = new Date(
+          currentMs + input.expiresInMinutes * 60_000
+        ).toISOString();
+        const sessionRecord: PartnerSessionRecord = {
+          id: `psess_${randomUUID()}`,
+          partnerKeyId: keyRecord.id,
+          ...(input.participantRef ? { participantRef: input.participantRef } : {}),
+          topic: input.topic,
+          objectives: input.objectives,
+          difficulty: input.difficulty,
+          ...(input.guideVersion ? { guideVersion: input.guideVersion } : {}),
+          ...(input.guidePdfUrl ? { guidePdfUrl: input.guidePdfUrl } : {}),
+          keyConcepts: input.keyConcepts,
+          ...(input.callbackUrl ? { callbackUrl: input.callbackUrl } : {}),
+          status: 'pending',
+          expiresAt,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          messages: [],
+          misconceptionCodes: [],
+        };
+        await store.mutate((data) => {
+          data.partnerSessions.push(sessionRecord);
+        });
+        sendJson(res, 201, {
+          session: publicPartnerSession(sessionRecord, publicUrl, currentMs),
+        });
+        return;
+      }
+
+      if (method === 'GET' && path === '/v1/sessions') {
+        const keyRecord = await authenticateApiKey(req, res, true);
+        const url = new URL(req.url ?? '/', 'http://localhost');
+        const participantRef = url.searchParams.get('participantRef')?.trim();
+        const statusParam = url.searchParams.get('status')?.trim();
+        if (
+          statusParam &&
+          statusParam !== 'pending' &&
+          statusParam !== 'completed' &&
+          statusParam !== 'cancelled'
+        ) {
+          throw new HttpError(400, 'Invalid status filter.');
+        }
+        const statusFilter = statusParam as PartnerSessionStatus | undefined;
+        const currentMs = now();
+        const sessions = await store.read((data) =>
+          data.partnerSessions
+            .filter((record) => {
+              if (record.partnerKeyId !== keyRecord.id) return false;
+              if (participantRef && record.participantRef !== participantRef) {
+                return false;
+              }
+              if (statusFilter && record.status !== statusFilter) return false;
+              return true;
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+            .map((record) => publicPartnerSession(record, publicUrl, currentMs))
+        );
+        sendJson(res, 200, { sessions });
+        return;
+      }
+
+      const partnerSessionMatch = /^\/v1\/sessions\/([^/]+)$/.exec(path);
+      if (partnerSessionMatch && method === 'GET') {
+        const keyRecord = await authenticateApiKey(req, res, true);
+        let sessionId: string;
+        try {
+          sessionId = decodeURIComponent(partnerSessionMatch[1]);
+        } catch {
+          throw new HttpError(400, 'Invalid session id.');
+        }
+        if (!sessionId || sessionId.length > 128) {
+          throw new HttpError(400, 'Invalid session id.');
+        }
+        const currentMs = now();
+        const session = await store.read((data) => {
+          const record = data.partnerSessions.find(
+            (candidate) =>
+              candidate.id === sessionId && candidate.partnerKeyId === keyRecord.id
+          );
+          if (!record) throw new HttpError(404, 'Partner session not found.');
+          return publicPartnerSession(record, publicUrl, currentMs);
+        });
+        sendJson(res, 200, { session });
+        return;
+      }
+
+      const partnerActionMatch =
+        /^\/v1\/sessions\/([^/]+)\/(reply|complete|cancel)$/.exec(path);
+      if (partnerActionMatch && method === 'POST') {
+        const keyRecord = await authenticateApiKey(req, res, true);
+        let sessionId: string;
+        try {
+          sessionId = decodeURIComponent(partnerActionMatch[1]);
+        } catch {
+          throw new HttpError(400, 'Invalid session id.');
+        }
+        if (!sessionId || sessionId.length > 128) {
+          throw new HttpError(400, 'Invalid session id.');
+        }
+        const action = partnerActionMatch[2];
+        const currentMs = now();
+
+        if (action === 'reply') {
+          const input = validatePartnerReplyInput(await readJsonBody(req));
+          const existing = await store.read((data) => {
+            const record = data.partnerSessions.find(
+              (candidate) =>
+                candidate.id === sessionId &&
+                candidate.partnerKeyId === keyRecord.id
+            );
+            if (!record) throw new HttpError(404, 'Partner session not found.');
+            if (record.status !== 'pending') {
+              throw new HttpError(409, 'Partner session is no longer pending.');
+            }
+            if (Date.parse(record.expiresAt) <= currentMs) {
+              throw new HttpError(409, 'Partner session has expired.');
+            }
+            if (record.messages.length >= 998) {
+              throw new HttpError(409, 'Partner session message limit reached.');
+            }
+            return record;
+          });
+
+          const userMessage: ChatMessage = {
+            id: `msg_${randomUUID()}`,
+            sender: 'user',
+            text: input.text,
+            createdAt: new Date(currentMs).toISOString(),
+          };
+          const nextMessages = [...existing.messages, userMessage];
+          const reply = await generateStudentReply(
+            {
+              topic: existing.topic,
+              objectives: existing.objectives,
+              difficulty: existing.difficulty,
+            },
+            nextMessages
+          );
+          const studentMessage: ChatMessage = {
+            id: `msg_${randomUUID()}`,
+            sender: 'student',
+            text: reply.text,
+            replyType: reply.replyType,
+            createdAt: new Date(now()).toISOString(),
+          };
+
+          const updatedSession = await store.mutate((data) => {
+            const target = data.partnerSessions.find(
+              (candidate) =>
+                candidate.id === sessionId &&
+                candidate.partnerKeyId === keyRecord.id
+            );
+            if (!target) throw new HttpError(404, 'Partner session not found.');
+            if (target.status !== 'pending') {
+              throw new HttpError(409, 'Partner session is no longer pending.');
+            }
+            if (Date.parse(target.expiresAt) <= currentMs) {
+              throw new HttpError(409, 'Partner session has expired.');
+            }
+            target.messages.push(userMessage, studentMessage);
+            target.updatedAt = studentMessage.createdAt;
+            return publicPartnerSession(target, publicUrl, now());
+          });
+
+          sendJson(res, 200, { reply, session: updatedSession });
+          return;
+        }
+
+        if (action === 'complete') {
+          const snapshot = await store.read((data) => {
+            const record = data.partnerSessions.find(
+              (candidate) =>
+                candidate.id === sessionId &&
+                candidate.partnerKeyId === keyRecord.id
+            );
+            if (!record) throw new HttpError(404, 'Partner session not found.');
+            if (record.status === 'cancelled') {
+              throw new HttpError(409, 'Cancelled session cannot be completed.');
+            }
+            if (
+              record.status === 'pending' &&
+              Date.parse(record.expiresAt) <= currentMs
+            ) {
+              throw new HttpError(409, 'Partner session has expired.');
+            }
+            return record;
+          });
+
+          if (snapshot.status === 'completed') {
+            sendJson(res, 200, {
+              session: publicPartnerSession(snapshot, publicUrl, currentMs),
+              webhookDelivery: { attempted: false, ok: true } satisfies WebhookDeliveryResult,
+            });
+            return;
+          }
+
+          const assessment = await evaluateTranscript(
+            {
+              topic: snapshot.topic,
+              objectives: snapshot.objectives,
+              difficulty: snapshot.difficulty,
+            },
+            snapshot.messages
+          );
+          const misconceptionCodes = computeMisconceptionCodes(
+            snapshot.keyConcepts,
+            snapshot.messages,
+            assessment
+          );
+          const completedAt = new Date(now()).toISOString();
+
+          const result = await store.mutate((data) => {
+            const target = data.partnerSessions.find(
+              (candidate) =>
+                candidate.id === sessionId &&
+                candidate.partnerKeyId === keyRecord.id
+            );
+            if (!target) throw new HttpError(404, 'Partner session not found.');
+            if (target.status === 'cancelled') {
+              throw new HttpError(409, 'Cancelled session cannot be completed.');
+            }
+            if (target.status === 'completed') {
+              return {
+                alreadyCompleted: true,
+                callbackUrl: target.callbackUrl,
+                session: publicPartnerSession(target, publicUrl, currentMs),
+              };
+            }
+            target.status = 'completed';
+            target.assessment = assessment;
+            target.score = assessment.overall;
+            target.misconceptionCodes = misconceptionCodes;
+            target.completedAt = completedAt;
+            target.updatedAt = completedAt;
+            return {
+              alreadyCompleted: false,
+              callbackUrl: target.callbackUrl,
+              session: publicPartnerSession(target, publicUrl, now()),
+            };
+          });
+
+          let webhookDelivery: WebhookDeliveryResult = {
+            attempted: false,
+            ok: true,
+          };
+          if (!result.alreadyCompleted && result.callbackUrl) {
+            webhookDelivery = await deliverSessionWebhook(
+              result.callbackUrl,
+              keyRecord.webhookSecret,
+              {
+                event: 'session.completed',
+                sessionId: result.session.id,
+                participantRef: result.session.participantRef ?? null,
+                guideVersion: result.session.guideVersion ?? null,
+                status: result.session.status,
+                score: result.session.score,
+                misconceptionCodes: result.session.misconceptionCodes,
+                completedAt: result.session.completedAt,
+                session: result.session,
+              },
+              webhookFetch
+            );
+          }
+
+          sendJson(res, 200, {
+            session: result.session,
+            webhookDelivery,
+          });
+          return;
+        }
+
+        // action === 'cancel'
+        const cancelled = await store.mutate((data) => {
+          const target = data.partnerSessions.find(
+            (candidate) =>
+              candidate.id === sessionId &&
+              candidate.partnerKeyId === keyRecord.id
+          );
+          if (!target) throw new HttpError(404, 'Partner session not found.');
+          if (target.status === 'completed') {
+            throw new HttpError(409, 'Completed session cannot be cancelled.');
+          }
+          if (target.status !== 'cancelled') {
+            target.status = 'cancelled';
+            target.updatedAt = new Date(currentMs).toISOString();
+          }
+          return publicPartnerSession(target, publicUrl, currentMs);
+        });
+        sendJson(res, 200, { session: cancelled });
         return;
       }
 

@@ -24,6 +24,8 @@ function emptyDatabase(): Database {
     accessTokens: [],
     refreshTokens: [],
     sessions: [],
+    apiKeys: [],
+    partnerSessions: [],
   };
 }
 
@@ -67,17 +69,28 @@ export class JsonStore {
     this.loading = (async () => {
       try {
         const raw = await readFile(this.filePath, 'utf8');
-        const parsed = JSON.parse(raw) as Database;
+        const parsed = JSON.parse(raw) as Partial<Database>;
         if (
           parsed.version !== 1 ||
           !Array.isArray(parsed.users) ||
           !Array.isArray(parsed.accessTokens) ||
           !Array.isArray(parsed.refreshTokens) ||
-          !Array.isArray(parsed.sessions)
+          !Array.isArray(parsed.sessions) ||
+          (parsed.apiKeys !== undefined && !Array.isArray(parsed.apiKeys)) ||
+          (parsed.partnerSessions !== undefined &&
+            !Array.isArray(parsed.partnerSessions))
         ) {
           throw new Error('Invalid LumiSeal data file.');
         }
-        this.data = parsed;
+        this.data = {
+          version: 1,
+          users: parsed.users,
+          accessTokens: parsed.accessTokens,
+          refreshTokens: parsed.refreshTokens,
+          sessions: parsed.sessions,
+          apiKeys: parsed.apiKeys ?? [],
+          partnerSessions: parsed.partnerSessions ?? [],
+        };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         this.data = emptyDatabase();
