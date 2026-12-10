@@ -6,6 +6,11 @@ import type {
   Difficulty,
   LearningSession,
   ReplyType,
+  RuasCertificationPendingRecord,
+  RuasCertificationRecord,
+  RuasCertificationRetryResponse,
+  RuasCertificationSubmitResponse,
+  RuasCertificationTier,
   RuasGuideInfo,
   RuasIncidentSummary,
   RuasIncidentType,
@@ -146,6 +151,32 @@ export function parseTrainTrackerReference(
   };
 }
 
+export function parseRuasCertificationPendingRecord(
+  value: unknown
+): RuasCertificationPendingRecord {
+  const body = record(value, 'RuasCertificationPendingRecord');
+  if (body.status !== 'pending_sync' && body.status !== 'conflict') {
+    throw new Error('pending.status tidak valid.');
+  }
+  return {
+    sessionId: text(body.sessionId, 'pending.sessionId'),
+    ruasUserId: text(body.ruasUserId, 'pending.ruasUserId'),
+    guideVersion: text(body.guideVersion, 'pending.guideVersion'),
+    score: finiteScore(body.score, 'pending.score'),
+    misconceptionCodes: stringArray(
+      body.misconceptionCodes,
+      'pending.misconceptionCodes',
+      true
+    ),
+    status: body.status,
+    attempts: finiteNumber(body.attempts, 'pending.attempts'),
+    lastError: text(body.lastError, 'pending.lastError', true),
+    retryAfterAt: optionalText(body.retryAfterAt, 'pending.retryAfterAt'),
+    createdAt: text(body.createdAt, 'pending.createdAt'),
+    updatedAt: text(body.updatedAt, 'pending.updatedAt'),
+  };
+}
+
 function parseReplyType(value: unknown): ReplyType {
   if (typeof value !== 'string' || !REPLY_TYPES.has(value as ReplyType)) {
     throw new Error('replyType tidak valid.');
@@ -246,17 +277,28 @@ export function parseLearningSession(value: unknown): LearningSession {
       body.trainTrackerReference === null
         ? undefined
         : parseTrainTrackerReference(body.trainTrackerReference),
+    ruasCertification:
+      body.ruasCertification === undefined || body.ruasCertification === null
+        ? undefined
+        : parseRuasCertificationRecord(body.ruasCertification),
+    ruasCertificationPending:
+      body.ruasCertificationPending === undefined ||
+      body.ruasCertificationPending === null
+        ? undefined
+        : parseRuasCertificationPendingRecord(body.ruasCertificationPending),
   };
 }
 
 export function parseUser(value: unknown): AuthUser {
   const body = record(value, 'user');
+  const ruasUserId = optionalText(body.ruasUserId, 'user.ruasUserId');
   return {
     id: text(body.id, 'user.id'),
     email: text(body.email, 'user.email'),
     name: text(body.name, 'user.name'),
     role: text(body.role, 'user.role', true),
     bio: text(body.bio, 'user.bio', true),
+    ...(ruasUserId ? { ruasUserId } : {}),
   };
 }
 
@@ -335,6 +377,40 @@ function parseRuasSeverity(value: unknown): RuasSeverity {
     return value;
   }
   throw new Error('severity RUAS tidak valid.');
+}
+
+function parseRuasTier(value: unknown): RuasCertificationTier {
+  if (
+    value === 'baru' ||
+    value === 'tersertifikasi' ||
+    value === 'terpercaya'
+  ) {
+    return value;
+  }
+  throw new Error('tier sertifikasi RUAS tidak valid.');
+}
+
+export function parseRuasCertificationRecord(
+  value: unknown
+): RuasCertificationRecord {
+  const body = record(value, 'RuasCertificationRecord');
+  if (typeof body.passed !== 'boolean') {
+    throw new Error('certification.passed harus berupa boolean.');
+  }
+  return {
+    sessionId: text(body.sessionId, 'certification.sessionId'),
+    ruasUserId: text(body.ruasUserId, 'certification.ruasUserId'),
+    guideVersion: text(body.guideVersion, 'certification.guideVersion'),
+    score: finiteScore(body.score, 'certification.score'),
+    passed: body.passed,
+    tier: parseRuasTier(body.tier),
+    completedAt: text(body.completedAt, 'certification.completedAt'),
+    submittedAt: text(body.submittedAt, 'certification.submittedAt'),
+    misconceptionCodes: stringArray(
+      body.misconceptionCodes,
+      'certification.misconceptionCodes'
+    ),
+  };
 }
 
 function parseRuasWeather(value: unknown): RuasWeatherSummary {
@@ -508,6 +584,45 @@ export function parseRuasStudyCasesResponse(
         : parseRuasRoadRisk(body.roadRisk),
     incidents: body.incidents.map(parseRuasIncident),
     studyCases: body.studyCases.map(parseRuasStudyCase),
+  };
+}
+
+export function parseRuasCertificationSubmitResponse(
+  value: unknown
+): RuasCertificationSubmitResponse {
+  const body = record(value, 'RuasCertificationSubmitResponse');
+  if (body.status === 'pending_sync') {
+    const retryAfterSeconds =
+      body.retryAfterSeconds === undefined || body.retryAfterSeconds === null
+        ? undefined
+        : finiteNumber(body.retryAfterSeconds, 'retryAfterSeconds');
+    return {
+      status: 'pending_sync',
+      pending: parseRuasCertificationPendingRecord(body.pending),
+      session: parseLearningSession(body.session),
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+    };
+  }
+  return {
+    status: 'synced',
+    certification: parseRuasCertificationRecord(body.certification),
+    session: parseLearningSession(body.session),
+  };
+}
+
+export function parseRuasCertificationRetryResponse(
+  value: unknown
+): RuasCertificationRetryResponse {
+  const body = record(value, 'RuasCertificationRetryResponse');
+  if (!Array.isArray(body.sessions)) {
+    throw new Error('sessions harus berupa array.');
+  }
+  return {
+    processed: finiteNumber(body.processed, 'processed'),
+    synced: finiteNumber(body.synced, 'synced'),
+    pending: finiteNumber(body.pending, 'pending'),
+    conflicts: finiteNumber(body.conflicts, 'conflicts'),
+    sessions: body.sessions.map(parseLearningSession),
   };
 }
 

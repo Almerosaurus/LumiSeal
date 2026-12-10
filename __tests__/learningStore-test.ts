@@ -1,5 +1,6 @@
 import { ApiError } from '@/services/apiClient';
 import { getProfile, updateProfile } from '@/services/authService';
+import { RuasService } from '@/services/ruasService';
 import { listSessions, upsertSession } from '@/services/sessionService';
 import { EMPTY_PROFILE, useLearningStore } from '@/store/useLearningStore';
 import type { AuthUser, LearningSession } from '@/types';
@@ -14,6 +15,13 @@ jest.mock('@/services/authService', () => ({
   updateProfile: jest.fn(),
 }));
 
+jest.mock('@/services/ruasService', () => ({
+  RuasService: {
+    submitCertification: jest.fn(),
+    retryPendingCertifications: jest.fn(),
+  },
+}));
+
 jest.mock('@/services/sessionService', () => ({
   listSessions: jest.fn(),
   upsertSession: jest.fn(),
@@ -23,6 +31,13 @@ const mockedListSessions = listSessions as jest.MockedFunction<typeof listSessio
 const mockedUpsertSession = upsertSession as jest.MockedFunction<typeof upsertSession>;
 const mockedGetProfile = getProfile as jest.MockedFunction<typeof getProfile>;
 const mockedUpdateProfile = updateProfile as jest.MockedFunction<typeof updateProfile>;
+const mockedSubmitCert = RuasService.submitCertification as jest.MockedFunction<
+  typeof RuasService.submitCertification
+>;
+const mockedRetryCert =
+  RuasService.retryPendingCertifications as jest.MockedFunction<
+    typeof RuasService.retryPendingCertifications
+  >;
 
 const user: AuthUser = {
   id: 'user-1',
@@ -38,17 +53,27 @@ describe('learning store', () => {
     mockedUpsertSession.mockReset();
     mockedGetProfile.mockReset();
     mockedUpdateProfile.mockReset();
+    mockedSubmitCert.mockReset();
+    mockedRetryCert.mockReset();
     mockedListSessions.mockResolvedValue([]);
     mockedUpsertSession.mockImplementation(async (session) => ({
       ...session,
       updatedAt: '2026-12-06T00:00:00.000Z',
     }));
     mockedGetProfile.mockResolvedValue({ profile: user });
+    mockedRetryCert.mockResolvedValue({
+      processed: 0,
+      synced: 0,
+      pending: 0,
+      conflicts: 0,
+      sessions: [],
+    });
     useLearningStore.setState({
       profile: EMPTY_PROFILE,
       sessions: [],
       dataOwnerId: null,
       pendingSyncSessionIds: [],
+      pendingRuasSubmissions: [],
       lastSyncedAt: null,
       activeSessionId: null,
       isStudentTyping: false,
@@ -244,7 +269,7 @@ describe('learning store', () => {
     expect(useLearningStore.getState().isLoading).toBe(false);
   });
 
-  test('persists trainTrackerReference on createSession', async () => {
+  test('persists trainTrackerReference on createSession and queues/retries pending RUAS certification', async () => {
     const id = useLearningStore.getState().createSession({
       topic: 'Teknik Barbell Bench Press',
       objectives: 'Jelaskan posisi awal, langkah, otot utama, dan kesalahan umum.',
@@ -271,5 +296,44 @@ describe('learning store', () => {
     expect(useLearningStore.getState().sessions[0].trainTrackerReference?.exerciseId).toBe(
       'gym_bench_press'
     );
+
+    const ruasUuid = '3fa85f64-5717-4562-b3fc-2c963f66afa6';
+    useLearningStore.getState().queueLocalRuasSubmission(
+      { sessionId: id, ruasUserId: ruasUuid, guideVersion: '1.0' },
+      'Server offline'
+    );
+    expect(useLearningStore.getState().pendingRuasSubmissions).toHaveLength(1);
+    expect(useLearningStore.getState().sessions[0].ruasCertification).toBeUndefined();
+    expect(useLearningStore.getState().sessions[0].ruasCertificationPending?.status).toBe(
+      'pending_sync'
+    );
+
+    const cert = {
+      sessionId: id,
+      ruasUserId: ruasUuid,
+      guideVersion: '1.0',
+      score: 88,
+      passed: true,
+      tier: 'tersertifikasi' as const,
+      completedAt: '2026-12-10T06:10:00.000Z',
+      submittedAt: '2026-12-10T06:10:01.000Z',
+      misconceptionCodes: [],
+    };
+    mockedSubmitCert.mockResolvedValueOnce({
+      status: 'synced',
+      certification: cert,
+      session: {
+        ...useLearningStore.getState().sessions[0],
+        ruasCertification: cert,
+        ruasCertificationPending: undefined,
+      },
+    });
+
+    await useLearningStore.getState().retryPendingRuasCertifications(id);
+    expect(useLearningStore.getState().pendingRuasSubmissions).toHaveLength(0);
+    expect(useLearningStore.getState().sessions[0].ruasCertification?.tier).toBe(
+      'tersertifikasi'
+    );
+    expect(useLearningStore.getState().sessions[0].ruasCertificationPending).toBeUndefined();
   });
 });

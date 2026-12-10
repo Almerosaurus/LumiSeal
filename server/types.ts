@@ -40,6 +40,8 @@ export interface Assessment {
 
 export type RuasIncidentType = 'flood' | 'traffic' | 'obstacle';
 export type RuasSeverity = 'low' | 'medium' | 'high';
+export type RuasCertificationTier = 'baru' | 'tersertifikasi' | 'terpercaya';
+export type RuasCertificationPendingStatus = 'pending_sync' | 'conflict';
 
 export type TrainTrackerLevel = 'beginner' | 'intermediate' | 'advanced';
 
@@ -139,6 +141,37 @@ export interface TrainTrackerOutdoorAdviceResponse {
   warnings: string[];
   fetchedAt: string;
   stale: boolean;
+}
+
+export interface RuasCertificationRecord {
+  sessionId: string;
+  ruasUserId: string;
+  guideVersion: string;
+  score: number;
+  passed: boolean;
+  tier: RuasCertificationTier;
+  completedAt: string;
+  submittedAt: string;
+  misconceptionCodes: string[];
+}
+
+export interface RuasCertificationPendingRecord {
+  sessionId: string;
+  ruasUserId: string;
+  guideVersion: string;
+  score: number;
+  misconceptionCodes: string[];
+  status: RuasCertificationPendingStatus;
+  attempts: number;
+  lastError: string;
+  retryAfterAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredRuasCertificationOutboxItem
+  extends RuasCertificationPendingRecord {
+  userId: string;
 }
 
 export interface RuasDeveloperUsage {
@@ -258,6 +291,8 @@ export interface LearningSession {
   completedAt?: string;
   assessment?: Assessment;
   trainTrackerReference?: TrainTrackerExerciseReference;
+  ruasCertification?: RuasCertificationRecord;
+  ruasCertificationPending?: RuasCertificationPendingRecord;
 }
 
 export interface AuthUser {
@@ -266,6 +301,7 @@ export interface AuthUser {
   name: string;
   role: string;
   bio: string;
+  ruasUserId?: string | null;
 }
 
 export interface Tokens {
@@ -395,4 +431,5 @@ export interface Database {
   sessions: StoredSession[];
   apiKeys: ApiKeyRecord[];
   partnerSessions: PartnerSessionRecord[];
+  ruasCertificationOutbox: StoredRuasCertificationOutboxItem[];
 }

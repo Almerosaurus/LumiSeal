@@ -1,5 +1,7 @@
 import type {
   Difficulty,
+  RuasCertificationRecord,
+  RuasCertificationTier,
   RuasDeveloperUsage,
   RuasGuideInfo,
   RuasIncidentSummary,
@@ -152,6 +154,13 @@ export interface RuasClient {
     lon: number;
     radius: number;
   }): Promise<RuasOutdoorConditions>;
+  submitCertification(input: {
+    sessionId: string;
+    ruasUserId: string;
+    guideVersion?: string;
+    score: number;
+    misconceptionCodes: string[];
+  }): Promise<RuasCertificationRecord>;
 }
 
 function parsePositiveInt(
@@ -322,6 +331,37 @@ function parseRoadRisk(raw: unknown): RuasRoadRiskSummary {
     incidentRisk: requireFiniteNumber(obj.incident_risk, 'roadRisk.incident_risk'),
     weatherRisk: requireFiniteNumber(obj.weather_risk, 'roadRisk.weather_risk'),
     reasons: obj.reasons,
+  };
+}
+
+function parseCertificationResult(raw: unknown): {
+  sessionId: string;
+  userId: string;
+  guideVersion: string;
+  score: number;
+  passed: boolean;
+  completedAt: string;
+  tier: RuasCertificationTier;
+} {
+  const obj = asObject(raw, 'CertificationResult');
+  if (
+    obj.tier !== 'baru' &&
+    obj.tier !== 'tersertifikasi' &&
+    obj.tier !== 'terpercaya'
+  ) {
+    throw new RuasUpstreamError('validation', 'tier sertifikasi RUAS tidak valid.');
+  }
+  if (typeof obj.passed !== 'boolean') {
+    throw new RuasUpstreamError('validation', 'passed sertifikasi RUAS harus boolean.');
+  }
+  return {
+    sessionId: requireString(obj.session_id, 'certification.session_id'),
+    userId: requireString(obj.user_id, 'certification.user_id'),
+    guideVersion: requireString(obj.guide_version, 'certification.guide_version'),
+    score: requireFiniteNumber(obj.score, 'certification.score'),
+    passed: obj.passed,
+    completedAt: requireString(obj.completed_at, 'certification.completed_at'),
+    tier: obj.tier,
   };
 }
 
@@ -844,6 +884,115 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
         data: payload,
       });
       return payload;
+    },
+
+    async submitCertification({
+      sessionId,
+      ruasUserId,
+      guideVersion,
+      score,
+      misconceptionCodes,
+    }): Promise<RuasCertificationRecord> {
+      if (!integrationApiKey) {
+        throw new RuasHttpError(
+          503,
+          'Integrasi sertifikasi RUAS belum dikonfigurasi (RUAS_INTEGRATION_API_KEY kosong).',
+          { retryable: true }
+        );
+      }
+      if (simulateUnavailable) {
+        throw new RuasHttpError(
+          503,
+          'Simulasi: Layanan RUAS sedang tidak tersedia. Hasil disimpan di antrean sinkronisasi.',
+          { retryable: true }
+        );
+      }
+
+      let resolvedVersion = guideVersion?.trim();
+      if (!resolvedVersion) {
+        const guideInfo = await resolveGuideInfo();
+        resolvedVersion = guideInfo.configured && guideInfo.version ? guideInfo.version : '1.0';
+      }
+
+      try {
+        const result = await fetchRuasJson('/credibility/certifications', {
+          method: 'POST',
+          apiKey: integrationApiKey,
+          body: {
+            session_id: sessionId,
+            user_id: ruasUserId,
+            guide_version: resolvedVersion,
+            score,
+            misconceptions: misconceptionCodes,
+          },
+          parse: parseCertificationResult,
+        });
+
+        return {
+          sessionId: result.sessionId,
+          ruasUserId: result.userId,
+          guideVersion: result.guideVersion,
+          score: result.score,
+          passed: result.passed,
+          tier: result.tier,
+          completedAt: result.completedAt,
+          submittedAt: new Date(now()).toISOString(),
+          misconceptionCodes,
+        };
+      } catch (error) {
+        if (error instanceof RuasUpstreamError) {
+          if (error.status === 401 || error.status === 403) {
+            throw new RuasHttpError(
+              502,
+              'API key integrasi RUAS ditolak atau tidak memiliki scope certifications:write.',
+              { retryable: false }
+            );
+          }
+          if (error.status === 404) {
+            throw new RuasHttpError(
+              404,
+              error.message || 'Akun RUAS (user_id) tidak ditemukan.',
+              { retryable: false }
+            );
+          }
+          if (error.status === 409) {
+            throw new RuasHttpError(
+              409,
+              error.message ||
+                'Konflik sertifikasi di RUAS (session sama dengan hasil berbeda, sudah lulus, atau jeda 24 jam).',
+              { retryable: false, conflict: true }
+            );
+          }
+          if (error.status === 422) {
+            throw new RuasHttpError(
+              400,
+              error.message || 'Data sertifikasi tidak valid menurut RUAS.',
+              { retryable: false }
+            );
+          }
+          if (error.status === 429) {
+            const retryAfterSeconds = parseRetryAfterSeconds(
+              error.retryAfter,
+              now()
+            );
+            throw new RuasHttpError(
+              429,
+              error.message || 'Kuota atau batas permintaan RUAS tercapai.',
+              {
+                retryAfter: error.retryAfter,
+                retryAfterSeconds,
+                retryable: true,
+              }
+            );
+          }
+          throw new RuasHttpError(
+            503,
+            error.message || 'Layanan RUAS sedang tidak tersedia. Coba lagi nanti.',
+            { retryable: true }
+          );
+        }
+        throw error;
+      }
     },
   };
 }

@@ -44,6 +44,8 @@ import type {
   LearningSession,
   PartnerSessionRecord,
   PartnerSessionStatus,
+  RuasCertificationPendingRecord,
+  StoredRuasCertificationOutboxItem,
   Tokens,
   TrainTrackerOutdoorAdviceResponse,
   TrainTrackerOutdoorSafetyLevel,
@@ -62,7 +64,9 @@ import {
   validatePartnerSessionCreate,
   validatePassword,
   validateProfilePatch,
+  validateRuasCertificationInput,
   validateRuasCoordinates,
+  validateRuasRetryInput,
   validateSessionContext,
   validateToken,
   validateTrainTrackerExerciseId,
@@ -434,6 +438,11 @@ export function createServer(options: ServerOptions = {}): http.Server {
           if (patch.name !== undefined) storedUser.name = patch.name;
           if (patch.role !== undefined) storedUser.role = patch.role;
           if (patch.bio !== undefined) storedUser.bio = patch.bio;
+          if (patch.ruasUserId === null) {
+            delete storedUser.ruasUserId;
+          } else if (patch.ruasUserId !== undefined) {
+            storedUser.ruasUserId = patch.ruasUserId;
+          }
           return publicUser(storedUser);
         });
         sendJson(res, 200, { profile });
@@ -488,10 +497,20 @@ export function createServer(options: ServerOptions = {}): http.Server {
           if (index >= 0 && data.sessions[index].userId !== user.id) {
             throw new HttpError(404, 'Session not found.');
           }
-          const record = { userId: user.id, session };
+          const existingRecord = index >= 0 ? data.sessions[index].session : undefined;
+          const nextSession: LearningSession = {
+            ...session,
+            ...(existingRecord?.ruasCertification
+              ? { ruasCertification: existingRecord.ruasCertification }
+              : {}),
+            ...(existingRecord?.ruasCertificationPending
+              ? { ruasCertificationPending: existingRecord.ruasCertificationPending }
+              : {}),
+          };
+          const record = { userId: user.id, session: nextSession };
           if (index >= 0) data.sessions[index] = record;
           else data.sessions.push(record);
-          return session;
+          return nextSession;
         });
         sendJson(res, 200, { session: saved });
         return;
@@ -975,6 +994,188 @@ export function createServer(options: ServerOptions = {}): http.Server {
         return;
       }
 
+      if (method === 'POST' && path === '/integrations/ruas/certifications') {
+        const user = await authenticatedUser(req);
+        const input = validateRuasCertificationInput(await readJsonBody(req));
+        const { session, existingPending } = await store.read((data) => {
+          const record = data.sessions.find(
+            (candidate) =>
+              candidate.session.id === input.sessionId &&
+              candidate.userId === user.id
+          );
+          if (!record) throw new HttpError(404, 'Session not found.');
+          const outboxItem = data.ruasCertificationOutbox.find(
+            (item) =>
+              item.userId === user.id && item.sessionId === input.sessionId
+          );
+          return { session: record.session, existingPending: outboxItem };
+        });
+
+        if (session.status !== 'completed' || !session.assessment) {
+          throw new HttpError(
+            409,
+            'Selesaikan sesi dan dapatkan penilaian terlebih dahulu sebelum mengirim sertifikasi ke RUAS.'
+          );
+        }
+
+        if (session.ruasCertification) {
+          if (session.ruasCertification.ruasUserId === input.ruasUserId) {
+            sendJson(res, 200, {
+              status: 'synced',
+              certification: session.ruasCertification,
+              session,
+            });
+            return;
+          }
+          throw new HttpError(
+            409,
+            'Sesi ini sudah tersertifikasi untuk akun RUAS yang berbeda.'
+          );
+        }
+
+        const currentMs = now();
+        if (
+          existingPending?.status === 'pending_sync' &&
+          existingPending.retryAfterAt &&
+          Date.parse(existingPending.retryAfterAt) > currentMs
+        ) {
+          const waitSeconds = Math.max(
+            1,
+            Math.ceil((Date.parse(existingPending.retryAfterAt) - currentMs) / 1000)
+          );
+          res.setHeader('Retry-After', String(waitSeconds));
+          throw new HttpError(
+            429,
+            `Batas permintaan RUAS masih berlaku. Coba lagi setelah ${waitSeconds} detik.`
+          );
+        }
+
+        let resolvedGuideVersion = input.guideVersion?.trim();
+        if (!resolvedGuideVersion) {
+          const guideInfo = await ruasClient.getGuideInfo();
+          resolvedGuideVersion =
+            guideInfo.configured && guideInfo.version ? guideInfo.version : '1.0';
+        }
+
+        const misconceptionCodes = computeMisconceptionCodes(
+          RUAS_CERTIFICATION_KEY_CONCEPTS,
+          session.messages,
+          session.assessment
+        );
+
+        const outcome = await submitOrQueueRuasCertification({
+          userId: user.id,
+          session,
+          ruasUserId: input.ruasUserId,
+          guideVersion: resolvedGuideVersion,
+          misconceptionCodes,
+        });
+
+        if (outcome.status === 'synced') {
+          sendJson(res, 200, {
+            status: 'synced',
+            certification: outcome.certification,
+            session: outcome.session,
+          });
+          return;
+        }
+
+        if (outcome.retryAfterSeconds !== undefined) {
+          res.setHeader('Retry-After', String(outcome.retryAfterSeconds));
+        }
+        sendJson(res, 202, {
+          status: 'pending_sync',
+          pending: outcome.pending,
+          session: outcome.session,
+          ...(outcome.retryAfterSeconds === undefined
+            ? {}
+            : { retryAfterSeconds: outcome.retryAfterSeconds }),
+        });
+        return;
+      }
+
+      if (method === 'POST' && path === '/integrations/ruas/certifications/retry') {
+        const user = await authenticatedUser(req);
+        const rawBody =
+          req.headers['content-type']?.includes('application/json')
+            ? await readJsonBody(req)
+            : {};
+        const { sessionId } = validateRuasRetryInput(rawBody);
+        const currentMs = now();
+
+        const candidates = await store.read((data) =>
+          data.ruasCertificationOutbox.filter((item) => {
+            if (item.userId !== user.id) return false;
+            if (item.status !== 'pending_sync') return false;
+            if (sessionId && item.sessionId !== sessionId) return false;
+            return true;
+          })
+        );
+
+        let processed = 0;
+        let synced = 0;
+        let pending = 0;
+        let conflicts = 0;
+        const updatedSessions: LearningSession[] = [];
+
+        for (const item of candidates) {
+          if (item.retryAfterAt && Date.parse(item.retryAfterAt) > currentMs) {
+            pending += 1;
+            continue;
+          }
+
+          const session = await store.read((data) => {
+            const found = data.sessions.find(
+              (record) =>
+                record.userId === user.id &&
+                record.session.id === item.sessionId
+            );
+            return found?.session;
+          });
+
+          if (!session || session.status !== 'completed' || !session.assessment) {
+            continue;
+          }
+
+          processed += 1;
+          try {
+            const outcome = await submitOrQueueRuasCertification({
+              userId: user.id,
+              session,
+              ruasUserId: item.ruasUserId,
+              guideVersion: item.guideVersion,
+              misconceptionCodes: item.misconceptionCodes,
+            });
+            updatedSessions.push(outcome.session);
+            if (outcome.status === 'synced') synced += 1;
+            else pending += 1;
+          } catch (err) {
+            if (err instanceof RuasHttpError && err.status === 409) {
+              conflicts += 1;
+              const latestSession = await store.read((data) =>
+                data.sessions.find(
+                  (record) =>
+                    record.userId === user.id &&
+                    record.session.id === item.sessionId
+                )?.session
+              );
+              if (latestSession) updatedSessions.push(latestSession);
+            } else {
+              pending += 1;
+            }
+          }
+        }
+
+        sendJson(res, 200, {
+          processed,
+          synced,
+          pending,
+          conflicts,
+          sessions: updatedSessions,
+        });
+        return;
+      }
+
       sendJson(res, 404, { error: 'Endpoint tidak ditemukan.' });
     } catch (error) {
       if (
@@ -991,6 +1192,169 @@ export function createServer(options: ServerOptions = {}): http.Server {
       console.error('[LumiSeal API] Request error:', error);
       if (!res.headersSent) sendJson(res, 500, { error: 'Internal server error.' });
       else res.destroy();
+    }
+  }
+
+  async function submitOrQueueRuasCertification(params: {
+    userId: string;
+    session: LearningSession;
+    ruasUserId: string;
+    guideVersion: string;
+    misconceptionCodes: string[];
+  }): Promise<
+    | {
+        status: 'synced';
+        certification: NonNullable<LearningSession['ruasCertification']>;
+        session: LearningSession;
+      }
+    | {
+        status: 'pending_sync';
+        pending: RuasCertificationPendingRecord;
+        session: LearningSession;
+        retryAfterSeconds?: number;
+      }
+  > {
+    const score = params.session.assessment?.overall ?? 0;
+    try {
+      const certification = await ruasClient.submitCertification({
+        sessionId: params.session.id,
+        ruasUserId: params.ruasUserId,
+        guideVersion: params.guideVersion,
+        score,
+        misconceptionCodes: params.misconceptionCodes,
+      });
+
+      const updatedSession = await store.mutate((data) => {
+        const record = data.sessions.find(
+          (candidate) =>
+            candidate.session.id === params.session.id &&
+            candidate.userId === params.userId
+        );
+        if (!record) throw new HttpError(404, 'Session not found.');
+        record.session.ruasCertification = certification;
+        delete record.session.ruasCertificationPending;
+        record.session.updatedAt = new Date(now()).toISOString();
+        data.ruasCertificationOutbox = data.ruasCertificationOutbox.filter(
+          (item) =>
+            !(
+              item.userId === params.userId &&
+              item.sessionId === params.session.id
+            )
+        );
+        return record.session;
+      });
+
+      return {
+        status: 'synced',
+        certification,
+        session: updatedSession,
+      };
+    } catch (error) {
+      if (error instanceof RuasHttpError && error.retryable) {
+        const currentMs = now();
+        const timestamp = new Date(currentMs).toISOString();
+        const retryAfterAt =
+          error.retryAfterSeconds !== undefined
+            ? new Date(currentMs + error.retryAfterSeconds * 1000).toISOString()
+            : undefined;
+
+        const { pending, updatedSession } = await store.mutate((data) => {
+          const record = data.sessions.find(
+            (candidate) =>
+              candidate.session.id === params.session.id &&
+              candidate.userId === params.userId
+          );
+          if (!record) throw new HttpError(404, 'Session not found.');
+
+          const existingIdx = data.ruasCertificationOutbox.findIndex(
+            (item) =>
+              item.userId === params.userId &&
+              item.sessionId === params.session.id
+          );
+          const existing =
+            existingIdx >= 0 ? data.ruasCertificationOutbox[existingIdx] : undefined;
+
+          const pendingRecord: RuasCertificationPendingRecord = {
+            sessionId: params.session.id,
+            ruasUserId: params.ruasUserId,
+            guideVersion: params.guideVersion,
+            score,
+            misconceptionCodes: params.misconceptionCodes,
+            status: 'pending_sync',
+            attempts: (existing?.attempts ?? 0) + 1,
+            lastError: error.message,
+            ...(retryAfterAt ? { retryAfterAt } : {}),
+            createdAt: existing?.createdAt ?? timestamp,
+            updatedAt: timestamp,
+          };
+
+          const storedItem: StoredRuasCertificationOutboxItem = {
+            ...pendingRecord,
+            userId: params.userId,
+          };
+
+          if (existingIdx >= 0) {
+            data.ruasCertificationOutbox[existingIdx] = storedItem;
+          } else {
+            data.ruasCertificationOutbox.push(storedItem);
+          }
+
+          record.session.ruasCertificationPending = pendingRecord;
+          record.session.updatedAt = timestamp;
+          return { pending: pendingRecord, updatedSession: record.session };
+        });
+
+        return {
+          status: 'pending_sync',
+          pending,
+          session: updatedSession,
+          retryAfterSeconds: error.retryAfterSeconds,
+        };
+      }
+
+      if (error instanceof RuasHttpError && error.conflict) {
+        const timestamp = new Date(now()).toISOString();
+        await store.mutate((data) => {
+          const existingIdx = data.ruasCertificationOutbox.findIndex(
+            (item) =>
+              item.userId === params.userId &&
+              item.sessionId === params.session.id
+          );
+          const record = data.sessions.find(
+            (candidate) =>
+              candidate.session.id === params.session.id &&
+              candidate.userId === params.userId
+          );
+          const prev =
+            existingIdx >= 0
+              ? data.ruasCertificationOutbox[existingIdx]
+              : record?.session.ruasCertificationPending;
+          const conflictRecord: RuasCertificationPendingRecord = {
+            sessionId: params.session.id,
+            ruasUserId: params.ruasUserId,
+            guideVersion: params.guideVersion,
+            score,
+            misconceptionCodes: params.misconceptionCodes,
+            status: 'conflict',
+            attempts: (prev?.attempts ?? 0) + 1,
+            lastError: error.message,
+            createdAt: prev?.createdAt ?? timestamp,
+            updatedAt: timestamp,
+          };
+          if (existingIdx >= 0) {
+            data.ruasCertificationOutbox[existingIdx] = {
+              ...conflictRecord,
+              userId: params.userId,
+            };
+          }
+          if (record) {
+            record.session.ruasCertificationPending = conflictRecord;
+            record.session.updatedAt = timestamp;
+          }
+        });
+      }
+
+      throw error;
     }
   }
 

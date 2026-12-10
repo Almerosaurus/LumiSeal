@@ -189,6 +189,7 @@ export const OPENAPI_SPEC = {
             name: { type: 'string', maxLength: 100 },
             role: { type: 'string', maxLength: 100 },
             bio: { type: 'string', maxLength: 2000 },
+            ruasUserId: { type: 'string', format: 'uuid', nullable: true },
           },
         }),
         responses: {
@@ -309,6 +310,61 @@ export const OPENAPI_SPEC = {
           '400': ERROR_RESPONSES['400'],
           '401': ERROR_RESPONSES['401'],
           '500': ERROR_RESPONSES['500'],
+        },
+      },
+    },
+    '/integrations/ruas/certifications': {
+      post: {
+        summary: 'Kirim hasil sertifikasi pelapor dari sesi selesai ke Core RUAS',
+        security: BEARER,
+        requestBody: JSON_BODY({ $ref: '#/components/schemas/RuasCertificationSubmitRequest' }),
+        responses: {
+          '200': JSON_RESPONSE('Hasil sertifikasi tercatat di RUAS', {
+            $ref: '#/components/schemas/RuasCertificationSubmitResponse',
+          }),
+          '202': JSON_RESPONSE('RUAS sedang tidak tersedia/cooldown; disimpan di pending certification outbox (Menunggu Sinkronisasi)', {
+            $ref: '#/components/schemas/RuasCertificationPendingResponse',
+          }),
+          '400': ERROR_RESPONSES['400'],
+          '401': ERROR_RESPONSES['401'],
+          '404': JSON_RESPONSE('Sesi atau akun RUAS tidak ditemukan', { $ref: '#/components/schemas/Error' }),
+          '409': JSON_RESPONSE('Sesi belum selesai atau ditolak oleh RUAS (konflik hasil/sudah lulus/jeda 24 jam)', {
+            $ref: '#/components/schemas/Error',
+          }),
+          '429': JSON_RESPONSE('Batas kuota atau Retry-After RUAS masih berlaku', {
+            $ref: '#/components/schemas/Error',
+          }),
+          '502': JSON_RESPONSE('Kredensial API key RUAS ditolak', { $ref: '#/components/schemas/Error' }),
+          '503': JSON_RESPONSE('Layanan RUAS tidak tersedia', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/integrations/ruas/certifications/retry': {
+      post: {
+        summary: 'Kirim ulang antrean sertifikasi RUAS yang berstatus pending_sync secara idempoten',
+        security: BEARER,
+        requestBody: JSON_BODY({
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string' },
+          },
+        }),
+        responses: {
+          '200': JSON_RESPONSE('Ringkasan pemrosesan ulang outbox RUAS', {
+            type: 'object',
+            required: ['processed', 'synced', 'pending', 'conflicts', 'sessions'],
+            properties: {
+              processed: { type: 'integer' },
+              synced: { type: 'integer' },
+              pending: { type: 'integer' },
+              conflicts: { type: 'integer' },
+              sessions: {
+                type: 'array',
+                items: { $ref: '#/components/schemas/LearningSession' },
+              },
+            },
+          }),
+          '401': ERROR_RESPONSES['401'],
         },
       },
     },
@@ -639,6 +695,7 @@ export const OPENAPI_SPEC = {
           name: { type: 'string' },
           role: { type: 'string' },
           bio: { type: 'string' },
+          ruasUserId: { type: 'string', format: 'uuid', nullable: true },
         },
       },
       Tokens: {
@@ -721,6 +778,8 @@ export const OPENAPI_SPEC = {
           completedAt: { type: 'string', format: 'date-time' },
           assessment: { $ref: '#/components/schemas/Assessment' },
           trainTrackerReference: { type: 'object' },
+          ruasCertification: { $ref: '#/components/schemas/RuasCertificationRecord' },
+          ruasCertificationPending: { $ref: '#/components/schemas/RuasCertificationPendingRecord' },
         },
       },
       SessionResponse: {
@@ -843,6 +902,21 @@ export const OPENAPI_SPEC = {
           error: { type: 'string' },
         },
       },
+      RuasCertificationRecord: {
+        type: 'object',
+        required: ['sessionId', 'ruasUserId', 'guideVersion', 'score', 'passed', 'tier', 'completedAt', 'submittedAt', 'misconceptionCodes'],
+        properties: {
+          sessionId: { type: 'string' },
+          ruasUserId: { type: 'string', format: 'uuid' },
+          guideVersion: { type: 'string' },
+          score: { type: 'number', minimum: 0, maximum: 100 },
+          passed: { type: 'boolean' },
+          tier: { type: 'string', enum: ['baru', 'tersertifikasi', 'terpercaya'] },
+          completedAt: { type: 'string', format: 'date-time' },
+          submittedAt: { type: 'string', format: 'date-time' },
+          misconceptionCodes: { type: 'array', items: { type: 'string' } },
+        },
+      },
       RuasStudyCase: {
         type: 'object',
         required: ['id', 'source', 'title', 'subtitle', 'topic', 'objectives', 'difficulty', 'keyConcepts'],
@@ -899,6 +973,51 @@ export const OPENAPI_SPEC = {
           guide: { type: 'object' },
           warnings: { type: 'array', items: { type: 'string' } },
           checkedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      RuasCertificationSubmitRequest: {
+        type: 'object',
+        required: ['sessionId', 'ruasUserId'],
+        properties: {
+          sessionId: { type: 'string' },
+          ruasUserId: { type: 'string', format: 'uuid' },
+          guideVersion: { type: 'string' },
+        },
+      },
+      RuasCertificationPendingRecord: {
+        type: 'object',
+        required: ['sessionId', 'ruasUserId', 'guideVersion', 'score', 'misconceptionCodes', 'status', 'attempts', 'lastError', 'createdAt', 'updatedAt'],
+        properties: {
+          sessionId: { type: 'string' },
+          ruasUserId: { type: 'string', format: 'uuid' },
+          guideVersion: { type: 'string' },
+          score: { type: 'number', minimum: 0, maximum: 100 },
+          misconceptionCodes: { type: 'array', items: { type: 'string' } },
+          status: { type: 'string', enum: ['pending_sync', 'conflict'] },
+          attempts: { type: 'integer' },
+          lastError: { type: 'string' },
+          retryAfterAt: { type: 'string', format: 'date-time' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      RuasCertificationSubmitResponse: {
+        type: 'object',
+        required: ['status', 'certification', 'session'],
+        properties: {
+          status: { type: 'string', enum: ['synced'] },
+          certification: { $ref: '#/components/schemas/RuasCertificationRecord' },
+          session: { $ref: '#/components/schemas/LearningSession' },
+        },
+      },
+      RuasCertificationPendingResponse: {
+        type: 'object',
+        required: ['status', 'pending', 'session'],
+        properties: {
+          status: { type: 'string', enum: ['pending_sync'] },
+          pending: { $ref: '#/components/schemas/RuasCertificationPendingRecord' },
+          session: { $ref: '#/components/schemas/LearningSession' },
+          retryAfterSeconds: { type: 'integer' },
         },
       },
     },

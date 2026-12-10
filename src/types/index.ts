@@ -43,6 +43,8 @@ export type SessionStatus = 'active' | 'completed';
 
 export type RuasIncidentType = 'flood' | 'traffic' | 'obstacle';
 export type RuasSeverity = 'low' | 'medium' | 'high';
+export type RuasCertificationTier = 'baru' | 'tersertifikasi' | 'terpercaya';
+export type RuasCertificationPendingStatus = 'pending_sync' | 'conflict';
 
 export type TrainTrackerLevel = 'beginner' | 'intermediate' | 'advanced';
 
@@ -151,6 +153,32 @@ export interface RuasGuideInfo {
   reason?: string;
 }
 
+export interface RuasCertificationRecord {
+  sessionId: string;
+  ruasUserId: string;
+  guideVersion: string;
+  score: number;
+  passed: boolean;
+  tier: RuasCertificationTier;
+  completedAt: string;
+  submittedAt: string;
+  misconceptionCodes: string[];
+}
+
+export interface RuasCertificationPendingRecord {
+  sessionId: string;
+  ruasUserId: string;
+  guideVersion: string;
+  score: number;
+  misconceptionCodes: string[];
+  status: RuasCertificationPendingStatus;
+  attempts: number;
+  lastError: string;
+  retryAfterAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface RuasIncidentSummary {
   id: string;
   incidentType: RuasIncidentType;
@@ -224,6 +252,33 @@ export interface RuasStudyCasesResponse {
   studyCases: RuasStudyCase[];
 }
 
+export interface RuasCertificationSubmitInput {
+  sessionId: string;
+  ruasUserId: string;
+  guideVersion?: string;
+}
+
+export type RuasCertificationSubmitResponse =
+  | {
+      status: 'synced';
+      certification: RuasCertificationRecord;
+      session: LearningSession;
+    }
+  | {
+      status: 'pending_sync';
+      pending: RuasCertificationPendingRecord;
+      session: LearningSession;
+      retryAfterSeconds?: number;
+    };
+
+export interface RuasCertificationRetryResponse {
+  processed: number;
+  synced: number;
+  pending: number;
+  conflicts: number;
+  sessions: LearningSession[];
+}
+
 export interface LearningSession {
   id: string;
   topic: string;
@@ -237,6 +292,8 @@ export interface LearningSession {
   completedAt?: string;
   assessment?: Assessment;
   trainTrackerReference?: TrainTrackerExerciseReference;
+  ruasCertification?: RuasCertificationRecord;
+  ruasCertificationPending?: RuasCertificationPendingRecord;
 }
 
 export interface CreateSessionInput {
@@ -253,6 +310,7 @@ export interface UserProfile {
   name: string;
   role: string;
   bio: string;
+  ruasUserId?: string | null;
 }
 
 export type AuthUser = UserProfile;

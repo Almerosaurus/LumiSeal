@@ -1,7 +1,16 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { RuasStudyCasesResponse } from '@/types';
-import { requestJson, shouldUseLocalFallback } from './apiClient';
-import { parseRuasStudyCasesResponse } from './validators';
+import type {
+  RuasCertificationRetryResponse,
+  RuasCertificationSubmitInput,
+  RuasCertificationSubmitResponse,
+  RuasStudyCasesResponse,
+} from '@/types';
+import { postJson, requestJson, shouldUseLocalFallback } from './apiClient';
+import {
+  parseRuasCertificationRetryResponse,
+  parseRuasCertificationSubmitResponse,
+  parseRuasStudyCasesResponse,
+} from './validators';
 
 export interface RuasAreaPreset {
   id: 'bandung-pusat' | 'cibeunying' | 'buahbatu';
@@ -121,6 +130,26 @@ export const RuasService = {
         ],
       };
     }
+  },
+
+  async submitCertification(
+    input: RuasCertificationSubmitInput
+  ): Promise<RuasCertificationSubmitResponse> {
+    return postJson<RuasCertificationSubmitResponse>(
+      '/integrations/ruas/certifications',
+      input,
+      { validate: parseRuasCertificationSubmitResponse }
+    );
+  },
+
+  async retryPendingCertifications(
+    sessionId?: string
+  ): Promise<RuasCertificationRetryResponse> {
+    return postJson<RuasCertificationRetryResponse>(
+      '/integrations/ruas/certifications/retry',
+      sessionId ? { sessionId } : {},
+      { validate: parseRuasCertificationRetryResponse }
+    );
   },
 
   clearCache: clearRuasCache,
