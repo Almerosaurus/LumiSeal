@@ -46,7 +46,6 @@ export function publicUser(user: StoredUser): AuthUser {
     name: user.name,
     role: user.role,
     bio: user.bio,
-    ...(user.ruasUserId ? { ruasUserId: user.ruasUserId } : {}),
   };
 }
 

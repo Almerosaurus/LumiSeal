@@ -85,14 +85,12 @@ export function validateProfilePatch(value: unknown): {
   name?: string;
   role?: string;
   bio?: string;
-  ruasUserId?: string | null;
 } {
   const body = asRecord(value);
   const patch: {
     name?: string;
     role?: string;
     bio?: string;
-    ruasUserId?: string | null;
   } = {};
   if (body.name !== undefined) patch.name = validateName(body.name);
   if (body.role !== undefined) {
@@ -100,20 +98,6 @@ export function validateProfilePatch(value: unknown): {
   }
   if (body.bio !== undefined) {
     patch.bio = stringField(body.bio, 2000, true).trim();
-  }
-  if (body.ruasUserId !== undefined) {
-    if (body.ruasUserId === null) {
-      patch.ruasUserId = null;
-    } else {
-      const trimmed = stringField(body.ruasUserId, 64, true).trim();
-      if (!trimmed) {
-        patch.ruasUserId = null;
-      } else if (!UUID_V4_PATTERN.test(trimmed)) {
-        throw new HttpError(400, 'ruasUserId harus berupa UUIDv4 yang valid.');
-      } else {
-        patch.ruasUserId = trimmed;
-      }
-    }
   }
   return patch;
 }
@@ -421,8 +405,6 @@ export function validatePartnerReplyInput(value: unknown): { text: string } {
 const DEFAULT_RUAS_LAT = -6.9147;
 const DEFAULT_RUAS_LON = 107.6098;
 const DEFAULT_RUAS_RADIUS = 5000;
-const UUID_V4_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function parseFiniteParam(raw: string | null, fallback: number): number {
   if (raw === null || raw.trim() === '') return fallback;
@@ -449,42 +431,6 @@ export function validateRuasCoordinates(searchParams: URLSearchParams): {
   }
 
   return { lat, lon, radius };
-}
-
-/** Validates payload for submitting a completed session to RUAS certification. */
-export function validateRuasCertificationInput(value: unknown): {
-  sessionId: string;
-  ruasUserId: string;
-  guideVersion?: string;
-} {
-  const body = asRecord(value);
-  const sessionId = stringField(body.sessionId, 128).trim();
-  const ruasUserId = stringField(body.ruasUserId, 64).trim();
-  if (!UUID_V4_PATTERN.test(ruasUserId)) {
-    throw new HttpError(400, 'ruasUserId harus berupa UUIDv4 yang valid.');
-  }
-
-  let guideVersion: string | undefined;
-  if (body.guideVersion !== undefined && body.guideVersion !== null) {
-    const trimmed = stringField(body.guideVersion, 50, true).trim();
-    if (trimmed.length > 0) guideVersion = trimmed;
-  }
-
-  return {
-    sessionId,
-    ruasUserId,
-    ...(guideVersion ? { guideVersion } : {}),
-  };
-}
-
-/** Validates optional payload for retrying pending RUAS certifications. */
-export function validateRuasRetryInput(value: unknown): { sessionId?: string } {
-  const body = asRecord(value);
-  if (body.sessionId === undefined || body.sessionId === null) {
-    return {};
-  }
-  const sessionId = stringField(body.sessionId, 128).trim();
-  return sessionId ? { sessionId } : {};
 }
 
 /** Validates a TrainTracker exercise identifier. */

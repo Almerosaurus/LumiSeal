@@ -60,7 +60,6 @@ export function updateProfile(input: {
   name?: string;
   role?: string;
   bio?: string;
-  ruasUserId?: string | null;
 }): Promise<{ profile: AuthUser }> {
   return requestJson<{ profile: AuthUser }>('/profile', {
     method: 'PATCH',

@@ -26,7 +26,6 @@ function emptyDatabase(): Database {
     sessions: [],
     apiKeys: [],
     partnerSessions: [],
-    ruasCertificationOutbox: [],
   };
 }
 
@@ -79,21 +78,32 @@ export class JsonStore {
           !Array.isArray(parsed.sessions) ||
           (parsed.apiKeys !== undefined && !Array.isArray(parsed.apiKeys)) ||
           (parsed.partnerSessions !== undefined &&
-            !Array.isArray(parsed.partnerSessions)) ||
-          (parsed.ruasCertificationOutbox !== undefined &&
-            !Array.isArray(parsed.ruasCertificationOutbox))
+            !Array.isArray(parsed.partnerSessions))
         ) {
           throw new Error('Invalid LumiSeal data file.');
         }
+        const users = parsed.users.map((user) => {
+          const nextUser = { ...user };
+          delete (nextUser as unknown as Record<string, unknown>).ruasUserId;
+          return nextUser;
+        });
+        const sessions = parsed.sessions.map((record) => {
+          const nextSession = { ...record.session };
+          delete (nextSession as unknown as Record<string, unknown>).ruasCertification;
+          delete (nextSession as unknown as Record<string, unknown>).ruasCertificationPending;
+          return {
+            ...record,
+            session: nextSession,
+          };
+        });
         this.data = {
           version: 1,
-          users: parsed.users,
+          users,
           accessTokens: parsed.accessTokens,
           refreshTokens: parsed.refreshTokens,
-          sessions: parsed.sessions,
+          sessions,
           apiKeys: parsed.apiKeys ?? [],
           partnerSessions: parsed.partnerSessions ?? [],
-          ruasCertificationOutbox: parsed.ruasCertificationOutbox ?? [],
         };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
