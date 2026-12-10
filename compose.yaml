@@ -1,0 +1,20 @@
+services:
+  api:
+    build: .
+    container_name: lumiseal-api
+    restart: unless-stopped
+    ports:
+      - "${LUMISEAL_HOST_PORT:-80}:8080"
+    env_file:
+      - ./server/.env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      LUMISEAL_DATA_FILE: "/app/server/data/lumiseal.json"
+    volumes:
+      - ./server/data:/app/server/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
