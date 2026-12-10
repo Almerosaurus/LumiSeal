@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   FlatList,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Dialog, IconButton, Portal, TextInput } from 'react-native-paper';
 import {
@@ -197,14 +196,17 @@ export default function TeachingChatScreen() {
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? spacing.sm : 0}>
+        behavior="padding"
+        keyboardVerticalOffset={0}>
         <FlatList
           ref={listRef}
           data={session.messages}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.chatList}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+          onLayout={() => listRef.current?.scrollToEnd({ animated: true })}
           onContentSizeChange={() =>
             listRef.current?.scrollToEnd({ animated: true })
           }

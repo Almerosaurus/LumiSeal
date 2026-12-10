@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -418,13 +416,10 @@ export default function CreateSessionScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.flex}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScreenContainer
-        scroll
-        edges={['top', 'bottom', 'left', 'right']}
-        contentContainerStyle={styles.content}>
+    <ScreenContainer
+      scroll
+      edges={['top', 'bottom', 'left', 'right']}
+      contentContainerStyle={styles.content}>
         <View style={styles.header}>
           <IconButton
             icon="arrow-left"
@@ -958,15 +953,11 @@ export default function CreateSessionScreen() {
           disabled={isStarting}
           onPress={handleStart}
         />
-      </ScreenContainer>
-    </KeyboardAvoidingView>
+    </ScreenContainer>
   );
 }
 
 const styles = StyleSheet.create({
-  flex: {
-    flex: 1,
-  },
   content: {
     gap: spacing.md,
     paddingBottom: spacing.xxl,

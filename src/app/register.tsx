@@ -1,7 +1,5 @@
 import { useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -43,87 +41,83 @@ export default function RegisterScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.flex}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScreenContainer
-        scroll
-        edges={['top', 'bottom', 'left', 'right']}
-        contentContainerStyle={styles.content}>
-        <View style={styles.hero}>
-          <Mascot size="md" />
-          <Text style={styles.title}>Buat akun LumiSeal</Text>
-          <Text style={styles.subtitle}>
-            Simpan sesi, penilaian, dan progres belajar di akunmu.
+    <ScreenContainer
+      scroll
+      edges={['top', 'bottom', 'left', 'right']}
+      contentContainerStyle={styles.content}>
+      <View style={styles.hero}>
+        <Mascot size="md" />
+        <Text style={styles.title}>Buat akun LumiSeal</Text>
+        <Text style={styles.subtitle}>
+          Simpan sesi, penilaian, dan progres belajar di akunmu.
+        </Text>
+      </View>
+
+      <AppCard style={styles.formCard}>
+        <AuthInput
+          label="Nama"
+          value={name}
+          placeholder="Nama lengkap"
+          autoComplete="name"
+          error={errors.name}
+          onChange={(value) => {
+            setName(value);
+            if (errors.name) {
+              setErrors((current) => ({ ...current, name: undefined }));
+            }
+          }}
+        />
+        <AuthInput
+          label="Email"
+          value={email}
+          placeholder="nama@email.com"
+          keyboardType="email-address"
+          autoComplete="email"
+          error={errors.email}
+          onChange={(value) => {
+            setEmail(value);
+            if (errors.email) {
+              setErrors((current) => ({ ...current, email: undefined }));
+            }
+          }}
+        />
+        <AuthInput
+          label="Password"
+          value={password}
+          placeholder="Minimal 8 karakter"
+          secureTextEntry
+          autoComplete="new-password"
+          error={errors.password}
+          onChange={(value) => {
+            setPassword(value);
+            if (errors.password) {
+              setErrors((current) => ({ ...current, password: undefined }));
+            }
+          }}
+        />
+
+        {authError ? (
+          <Text accessibilityRole="alert" style={styles.authError}>
+            {authError}
           </Text>
-        </View>
+        ) : null}
 
-        <AppCard style={styles.formCard}>
-          <AuthInput
-            label="Nama"
-            value={name}
-            placeholder="Nama lengkap"
-            autoComplete="name"
-            error={errors.name}
-            onChange={(value) => {
-              setName(value);
-              if (errors.name) {
-                setErrors((current) => ({ ...current, name: undefined }));
-              }
-            }}
-          />
-          <AuthInput
-            label="Email"
-            value={email}
-            placeholder="nama@email.com"
-            keyboardType="email-address"
-            autoComplete="email"
-            error={errors.email}
-            onChange={(value) => {
-              setEmail(value);
-              if (errors.email) {
-                setErrors((current) => ({ ...current, email: undefined }));
-              }
-            }}
-          />
-          <AuthInput
-            label="Password"
-            value={password}
-            placeholder="Minimal 8 karakter"
-            secureTextEntry
-            autoComplete="new-password"
-            error={errors.password}
-            onChange={(value) => {
-              setPassword(value);
-              if (errors.password) {
-                setErrors((current) => ({ ...current, password: undefined }));
-              }
-            }}
-          />
+        <AppButton
+          label="Daftar dan Mulai Belajar"
+          icon="account-plus-outline"
+          loading={isSubmitting}
+          disabled={isSubmitting}
+          onPress={handleRegister}
+        />
+      </AppCard>
 
-          {authError ? (
-            <Text accessibilityRole="alert" style={styles.authError}>
-              {authError}
-            </Text>
-          ) : null}
-
-          <AppButton
-            label="Daftar dan Mulai Belajar"
-            icon="account-plus-outline"
-            loading={isSubmitting}
-            disabled={isSubmitting}
-            onPress={handleRegister}
-          />
-        </AppCard>
-
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => router.back()}
-          style={styles.backButton}>
-          <Text style={styles.backText}>Sudah punya akun? Login</Text>
-        </Pressable>
-      </ScreenContainer>
-    </KeyboardAvoidingView>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => router.back()}
+        style={styles.backButton}>
+        <Text style={styles.backText}>Sudah punya akun? Login</Text>
+      </Pressable>
+    </ScreenContainer>
   );
 }
 
@@ -171,7 +165,6 @@ function AuthInput({
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
   content: {
     flexGrow: 1,
     justifyContent: 'center',
