@@ -1,8 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import { ApiError } from '@/services/apiClient';
+import { ApiError, shouldUseLocalFallback } from '@/services/apiClient';
 import { getProfile, updateProfile as updateProfileRequest } from '@/services/authService';
+import { RuasService } from '@/services/ruasService';
 import { listSessions, upsertSession } from '@/services/sessionService';
 import { createId } from '@/utils/id';
 import type {
@@ -11,6 +12,7 @@ import type {
   ChatMessage,
   CreateSessionInput,
   LearningSession,
+  RuasCertificationPendingRecord,
   RuasCertificationRecord,
   UserProfile,
 } from '@/types';
@@ -36,11 +38,19 @@ export const EMPTY_PROFILE: UserProfile = {
   bio: '',
 };
 
+export interface PendingRuasSubmission {
+  sessionId: string;
+  ruasUserId: string;
+  guideVersion?: string;
+  queuedAt: string;
+}
+
 export interface LearningState {
   profile: UserProfile;
   sessions: LearningSession[];
   dataOwnerId: string | null;
   pendingSyncSessionIds: string[];
+  pendingRuasSubmissions: PendingRuasSubmission[];
   lastSyncedAt: string | null;
   activeSessionId: string | null;
   isStudentTyping: boolean;
@@ -55,12 +65,22 @@ export interface LearningState {
     sessionId: string,
     certification: RuasCertificationRecord
   ) => void;
+  setSessionRuasCertificationPending: (
+    sessionId: string,
+    pending: RuasCertificationPendingRecord
+  ) => void;
+  queueLocalRuasSubmission: (
+    input: { sessionId: string; ruasUserId: string; guideVersion?: string },
+    errorMessage: string
+  ) => void;
+  retryPendingRuasCertifications: (sessionId?: string) => Promise<void>;
   hydrateUserData: (user: AuthUser) => Promise<boolean>;
   syncSession: (sessionId: string) => Promise<boolean>;
   updateProfile: (input: {
     name?: string;
     role?: string;
     bio?: string;
+    ruasUserId?: string | null;
   }) => Promise<void>;
   resetUserData: () => void;
 }
@@ -79,6 +99,7 @@ export const useLearningStore = create<LearningState>()(
       sessions: [],
       dataOwnerId: null,
       pendingSyncSessionIds: [],
+      pendingRuasSubmissions: [],
       lastSyncedAt: null,
       activeSessionId: null,
       isStudentTyping: false,
@@ -98,6 +119,9 @@ export const useLearningStore = create<LearningState>()(
           status: 'active',
           createdAt: now,
           updatedAt: now,
+          ...(input.trainTrackerReference
+            ? { trainTrackerReference: input.trainTrackerReference }
+            : {}),
         };
 
         set((state) => ({
@@ -161,16 +185,141 @@ export const useLearningStore = create<LearningState>()(
 
       setSessionRuasCertification: (sessionId, certification) => {
         set((state) => ({
+          sessions: state.sessions.map((session) => {
+            if (session.id !== sessionId) return session;
+            const { ruasCertificationPending: _removed, ...rest } = session;
+            return {
+              ...rest,
+              ruasCertification: certification,
+              updatedAt: certification.submittedAt,
+            };
+          }),
+          pendingRuasSubmissions: state.pendingRuasSubmissions.filter(
+            (item) => item.sessionId !== sessionId
+          ),
+        }));
+      },
+
+      setSessionRuasCertificationPending: (sessionId, pending) => {
+        set((state) => ({
           sessions: state.sessions.map((session) =>
             session.id === sessionId
               ? {
                   ...session,
-                  ruasCertification: certification,
-                  updatedAt: certification.submittedAt,
+                  ruasCertificationPending: pending,
+                  updatedAt: pending.updatedAt,
                 }
               : session
           ),
         }));
+      },
+
+      queueLocalRuasSubmission: (input, errorMessage) => {
+        const nowIso = new Date().toISOString();
+        set((state) => {
+          const targetSession = state.sessions.find(
+            (s) => s.id === input.sessionId
+          );
+          const prevPending = targetSession?.ruasCertificationPending;
+          const pendingRecord: RuasCertificationPendingRecord = {
+            sessionId: input.sessionId,
+            ruasUserId: input.ruasUserId,
+            guideVersion: input.guideVersion?.trim() || '1.0',
+            score: targetSession?.assessment?.overall ?? 0,
+            misconceptionCodes: prevPending?.misconceptionCodes ?? [],
+            status: 'pending_sync',
+            attempts: (prevPending?.attempts ?? 0) + 1,
+            lastError: errorMessage,
+            createdAt: prevPending?.createdAt ?? nowIso,
+            updatedAt: nowIso,
+          };
+          const filteredQueue = state.pendingRuasSubmissions.filter(
+            (item) => item.sessionId !== input.sessionId
+          );
+          return {
+            sessions: state.sessions.map((session) =>
+              session.id === input.sessionId
+                ? {
+                    ...session,
+                    ruasCertificationPending: pendingRecord,
+                    updatedAt: nowIso,
+                  }
+                : session
+            ),
+            pendingRuasSubmissions: [
+              ...filteredQueue,
+              {
+                sessionId: input.sessionId,
+                ruasUserId: input.ruasUserId,
+                ...(input.guideVersion ? { guideVersion: input.guideVersion } : {}),
+                queuedAt: nowIso,
+              },
+            ],
+          };
+        });
+      },
+
+      retryPendingRuasCertifications: async (sessionId) => {
+        const generation = dataGeneration;
+        const ownerId = get().dataOwnerId;
+        const isCurrent = () =>
+          generation === dataGeneration && get().dataOwnerId === ownerId;
+
+        const localQueue = get().pendingRuasSubmissions.filter(
+          (item) => !sessionId || item.sessionId === sessionId
+        );
+        const flushedLocalIds = new Set<string>();
+
+        for (const item of localQueue) {
+          if (!isCurrent()) return;
+          try {
+            const res = await RuasService.submitCertification({
+              sessionId: item.sessionId,
+              ruasUserId: item.ruasUserId,
+              ...(item.guideVersion ? { guideVersion: item.guideVersion } : {}),
+            });
+            if (!isCurrent()) return;
+            flushedLocalIds.add(item.sessionId);
+            if (res.status === 'synced') {
+              get().setSessionRuasCertification(item.sessionId, res.certification);
+            } else {
+              get().setSessionRuasCertificationPending(item.sessionId, res.pending);
+            }
+          } catch (error) {
+            if (error instanceof ApiError && error.kind === 'auth') {
+              throw error;
+            }
+            if (error instanceof ApiError && error.status === 409) {
+              flushedLocalIds.add(item.sessionId);
+            }
+            if (!shouldUseLocalFallback(error)) {
+              throw error;
+            }
+          }
+        }
+
+        if (flushedLocalIds.size > 0 && isCurrent()) {
+          set((state) => ({
+            pendingRuasSubmissions: state.pendingRuasSubmissions.filter(
+              (item) => !flushedLocalIds.has(item.sessionId)
+            ),
+          }));
+        }
+
+        const retryResult = await RuasService.retryPendingCertifications(
+          sessionId
+        );
+        if (!isCurrent()) return;
+        if (retryResult.sessions.length > 0) {
+          const updatedMap = new Map(
+            retryResult.sessions.map((s) => [s.id, s])
+          );
+          set((state) => ({
+            sessions: state.sessions.map(
+              (s) => updatedMap.get(s.id) ?? s
+            ),
+          }));
+        }
       },
 
       hydrateUserData: async (user) => {
@@ -186,6 +335,9 @@ export const useLearningStore = create<LearningState>()(
           pendingSyncSessionIds: ownerChanged
             ? []
             : state.pendingSyncSessionIds,
+          pendingRuasSubmissions: ownerChanged
+            ? []
+            : state.pendingRuasSubmissions,
           activeSessionId: ownerChanged ? null : state.activeSessionId,
           isLoading: true,
           error: null,
@@ -220,6 +372,12 @@ export const useLearningStore = create<LearningState>()(
             lastSyncedAt: new Date().toISOString(),
             error: null,
           });
+
+          if (get().pendingRuasSubmissions.length > 0) {
+            await get()
+              .retryPendingRuasCertifications()
+              .catch(() => undefined);
+          }
           return true;
         } catch (error) {
           if (!isCurrent()) return false;
@@ -302,6 +460,7 @@ export const useLearningStore = create<LearningState>()(
           sessions: [],
           dataOwnerId: null,
           pendingSyncSessionIds: [],
+          pendingRuasSubmissions: [],
           lastSyncedAt: null,
           activeSessionId: null,
           isStudentTyping: false,
@@ -320,6 +479,7 @@ export const useLearningStore = create<LearningState>()(
         sessions: state.sessions,
         dataOwnerId: state.dataOwnerId,
         pendingSyncSessionIds: state.pendingSyncSessionIds,
+        pendingRuasSubmissions: state.pendingRuasSubmissions,
         lastSyncedAt: state.lastSyncedAt,
       }),
     }

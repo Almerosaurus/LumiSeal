@@ -499,7 +499,7 @@ test('existing health, docs, student, assessment, and OpenAPI routes remain avai
   assert.equal(docs.status, 200);
   assert.match(docs.body, /SwaggerUIBundle/);
   assert.equal(openapi.status, 200);
-  assert.equal(openapi.body.info.version, '0.5.0');
+  assert.equal(openapi.body.info.version, '0.6.0');
   assert.equal(openapi.body.components.securitySchemes.bearerAuth.scheme, 'bearer');
   assert.equal(openapi.body.components.securitySchemes.apiKeyAuth.name, 'X-API-Key');
   assert.equal(
@@ -526,6 +526,10 @@ test('existing health, docs, student, assessment, and OpenAPI routes remain avai
     '/integrations/ruas/status',
     '/integrations/ruas/study-cases',
     '/integrations/ruas/certifications',
+    '/integrations/ruas/certifications/retry',
+    '/integrations/traintracker/exercises',
+    '/integrations/traintracker/exercises/{exerciseId}',
+    '/integrations/traintracker/outdoor-advice',
     '/v1/sessions/{id}/complete',
     '/v1/sessions/{id}/cancel',
     '/v1/student/reply',
@@ -1328,6 +1332,7 @@ test('RUAS certification submit uses authoritative server score, prevents client
     },
   });
   assert.equal(submitOk.status, 200);
+  assert.equal(submitOk.body.status, 'synced');
   assert.equal(capturedApiKey, 'ruas_test_integration_key');
   assert.equal(capturedSubmitBody.score, 88);
   assert.equal(capturedSubmitBody.guide_version, '2026-12');
@@ -1335,6 +1340,14 @@ test('RUAS certification submit uses authoritative server score, prevents client
   assert.equal(submitOk.body.certification.passed, true);
   assert.equal(submitOk.body.certification.tier, 'tersertifikasi');
   assert.equal(submitOk.body.session.ruasCertification.score, 88);
+
+  // Idempotent repeat submit returns existing certification without upstream failure
+  const idempotentRepeat = await request('/integrations/ruas/certifications', {
+    token: auth.tokens.accessToken,
+    body: { sessionId: completedSession.id, ruasUserId: validRuasUserId },
+  });
+  assert.equal(idempotentRepeat.status, 200);
+  assert.equal(idempotentRepeat.body.status, 'synced');
 
   // PUT /sessions/:id cannot erase or spoof server-recorded ruasCertification
   const spoofAttempt = await request(`/sessions/${completedSession.id}`, {
@@ -1353,26 +1366,508 @@ test('RUAS certification submit uses authoritative server score, prevents client
   assert.equal(spoofAttempt.status, 200);
   assert.equal(spoofAttempt.body.session.ruasCertification.score, 88);
 
-  // Upstream error mapping: 409, 429 (with Retry-After), 401 -> 502
+  // Helper to create additional completed sessions for error mapping tests
+  async function createCompletedSession(id: string, userText: string) {
+    const s: LearningSession = {
+      ...completedSession,
+      id,
+      messages: [
+        {
+          id: `msg-${id}`,
+          sender: 'user',
+          text: userText,
+          createdAt: '2026-12-10T03:50:00.000Z',
+        },
+      ],
+    };
+    await request(`/sessions/${id}`, {
+      method: 'PUT',
+      token: auth.tokens.accessToken,
+      body: { session: s },
+    });
+  }
+
+  await createCompletedSession(
+    'ruas-cert-session-conflict',
+    'Jenis kejadian ada flood, traffic, obstacle saja.'
+  );
   upstreamStatus = 409;
   const conflictRes = await request('/integrations/ruas/certifications', {
     token: auth.tokens.accessToken,
-    body: { sessionId: completedSession.id, ruasUserId: validRuasUserId },
+    body: { sessionId: 'ruas-cert-session-conflict', ruasUserId: validRuasUserId },
   });
   assert.equal(conflictRes.status, 409);
+  assert.deepEqual(capturedSubmitBody.misconceptions, ['severity']);
 
+  await createCompletedSession(
+    'ruas-cert-session-429',
+    'Jenis kejadian flood traffic obstacle dengan severity low medium high.'
+  );
   upstreamStatus = 429;
   const rateLimitRes = await request('/integrations/ruas/certifications', {
     token: auth.tokens.accessToken,
-    body: { sessionId: completedSession.id, ruasUserId: validRuasUserId },
+    body: { sessionId: 'ruas-cert-session-429', ruasUserId: validRuasUserId },
   });
-  assert.equal(rateLimitRes.status, 429);
+  assert.equal(rateLimitRes.status, 202);
+  assert.equal(rateLimitRes.body.status, 'pending_sync');
   assert.equal(rateLimitRes.headers.get('retry-after'), '120');
 
+  await createCompletedSession(
+    'ruas-cert-session-401',
+    'Jenis kejadian flood traffic obstacle dengan severity low medium high.'
+  );
   upstreamStatus = 401;
   const badCredRes = await request('/integrations/ruas/certifications', {
     token: auth.tokens.accessToken,
-    body: { sessionId: completedSession.id, ruasUserId: validRuasUserId },
+    body: { sessionId: 'ruas-cert-session-401', ruasUserId: validRuasUserId },
   });
   assert.equal(badCredRes.status, 502);
+});
+
+test('RUAS account mapping (PATCH /profile) and pending certification outbox survive restart and retry idempotently', async () => {
+  await stopServer();
+  let currentNowMs = Date.parse('2026-12-10T05:00:00.000Z');
+  let upstreamMode: 'down' | 'rate_limit' | 'ok' = 'down';
+  let ruasCalls = 0;
+
+  const mockRuasFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.endsWith('/credibility/guide')) {
+      return new Response(
+        JSON.stringify({ version: '1.0', pdf_url: 'https://antislop.stei.fun/api/credibility/guide/pdf' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.endsWith('/credibility/certifications')) {
+      ruasCalls += 1;
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (upstreamMode === 'down') {
+        return new Response(
+          JSON.stringify({ error: { code: 'unavailable', message: 'Service down' } }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (upstreamMode === 'rate_limit') {
+        return new Response(
+          JSON.stringify({ error: { code: 'rate_limit', message: 'Too many requests' } }),
+          { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '60' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          session_id: body.session_id,
+          user_id: body.user_id,
+          guide_version: body.guide_version,
+          score: body.score,
+          passed: body.score >= 75 && body.misconceptions.length === 0,
+          completed_at: '2026-12-10T05:05:00Z',
+          tier: body.score >= 75 ? 'tersertifikasi' : 'baru',
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  await startServer({
+    now: () => currentNowMs,
+    ruasFetch: mockRuasFetch,
+    ruasConfig: {
+      baseUrl: 'https://antislop.stei.fun/api',
+      integrationApiKey: 'ruas_test_key',
+    },
+  });
+
+  const auth = await register('outbox-tester@example.com');
+  const ruasUuid = '3fa85f64-5717-4562-b3fc-2c963f66afa6';
+
+  // Invalid UUIDv4 rejected
+  const badPatch = await request('/profile', {
+    method: 'PATCH',
+    token: auth.tokens.accessToken,
+    body: { ruasUserId: 'invalid' },
+  });
+  assert.equal(badPatch.status, 400);
+
+  // Valid UUIDv4 persisted on profile
+  const okPatch = await request('/profile', {
+    method: 'PATCH',
+    token: auth.tokens.accessToken,
+    body: { ruasUserId: ruasUuid },
+  });
+  assert.equal(okPatch.status, 200);
+  assert.equal(okPatch.body.profile.ruasUserId, ruasUuid);
+
+  const session: LearningSession = {
+    ...sessionFixture('outbox-session-1'),
+    topic: 'Panduan Pelaporan Kondisi Jalan RUAS',
+    status: 'completed',
+    completedAt: '2026-12-10T05:01:00.000Z',
+    messages: [
+      {
+        id: 'm1',
+        sender: 'user',
+        text: 'Jenis kejadian flood, traffic, obstacle dan tingkat keparahan low, medium, high.',
+        createdAt: '2026-12-10T05:00:30.000Z',
+      },
+    ],
+    assessment: {
+      overall: 84,
+      conceptualAccuracy: 86,
+      completeness: 84,
+      clarity: 84,
+      useOfExamples: 82,
+      misconceptions: [],
+      conceptsToImprove: [],
+      recommendations: ['Bagus.'],
+    },
+  };
+  await request(`/sessions/${session.id}`, {
+    method: 'PUT',
+    token: auth.tokens.accessToken,
+    body: { session },
+  });
+
+  // 1. RUAS down -> 202 pending_sync, NOT certified
+  const queued = await request('/integrations/ruas/certifications', {
+    token: auth.tokens.accessToken,
+    body: { sessionId: session.id, ruasUserId: ruasUuid },
+  });
+  assert.equal(queued.status, 202);
+  assert.equal(queued.body.status, 'pending_sync');
+  assert.equal(queued.body.pending.status, 'pending_sync');
+  assert.equal(queued.body.pending.attempts, 1);
+  assert.equal(queued.body.session.ruasCertification, undefined);
+  assert.equal(queued.body.session.ruasCertificationPending.status, 'pending_sync');
+
+  // Restart server and verify profile mapping + pending outbox survive restart
+  await restartServer({
+    now: () => currentNowMs,
+    ruasFetch: mockRuasFetch,
+    ruasConfig: {
+      baseUrl: 'https://antislop.stei.fun/api',
+      integrationApiKey: 'ruas_test_key',
+    },
+  });
+
+  const meRes = await request('/profile', { token: auth.tokens.accessToken });
+  assert.equal(meRes.body.profile.ruasUserId, ruasUuid);
+
+  // 2. Hit 429 -> Retry-After cooldown enforced
+  upstreamMode = 'rate_limit';
+  const rateRes = await request('/integrations/ruas/certifications/retry', {
+    token: auth.tokens.accessToken,
+    body: { sessionId: session.id },
+  });
+  assert.equal(rateRes.status, 200);
+  assert.equal(rateRes.body.pending, 1);
+  assert.equal(rateRes.body.synced, 0);
+
+  const callsDuringCooldown = ruasCalls;
+  const blockedSubmit = await request('/integrations/ruas/certifications', {
+    token: auth.tokens.accessToken,
+    body: { sessionId: session.id, ruasUserId: ruasUuid },
+  });
+  assert.equal(blockedSubmit.status, 429);
+  assert.equal(ruasCalls, callsDuringCooldown);
+
+  // 3. Advance clock past Retry-After and recover RUAS -> retry succeeds
+  currentNowMs += 61_000;
+  upstreamMode = 'ok';
+  const recovered = await request('/integrations/ruas/certifications/retry', {
+    token: auth.tokens.accessToken,
+    body: { sessionId: session.id },
+  });
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.body.synced, 1);
+  assert.equal(recovered.body.sessions[0].ruasCertification.passed, true);
+  assert.equal(recovered.body.sessions[0].ruasCertification.tier, 'tersertifikasi');
+  assert.equal(recovered.body.sessions[0].ruasCertificationPending, undefined);
+
+  // 4. Unlink ruasUserId via PATCH /profile
+  const unlinkRes = await request('/profile', {
+    method: 'PATCH',
+    token: auth.tokens.accessToken,
+    body: { ruasUserId: null },
+  });
+  assert.equal(unlinkRes.status, 200);
+  assert.equal(unlinkRes.body.profile.ruasUserId, undefined);
+});
+
+test('TrainTracker catalog ETag/304/stale cache, exercise detail normalization, and outdoor advice', async () => {
+  await stopServer();
+  let currentNowMs = Date.parse('2026-12-10T06:00:00.000Z');
+  let ttMode: 'live' | 'not_modified' | 'down' | 'rate_limit' = 'live';
+  let ruasMode: 'live' | 'down' = 'live';
+  let bundleCalls = 0;
+  let lastIfNoneMatch = '';
+
+  const benchPress = {
+    id: 'gym_bench_press',
+    sport: 'gym',
+    focus: 'chest',
+    name: 'Barbell Bench Press',
+    kind: 'compound',
+    equipment: 'full',
+    locations: ['gym'],
+    level: 'beginner',
+    stress: ['shoulder', 'wrist'],
+    dose: '',
+    cue: 'Belikat dirapatkan, turunkan bar ke dada bawah secara terkontrol.',
+    pattern: 'bench',
+    metric: 'strength',
+    guide: {
+      muscles: 'Dada, bahu depan, trisep',
+      steps: [
+        'Berbaring, mata tepat di bawah bar.',
+        'Dorong bar ke atas tanpa mengangkat pinggul.',
+      ],
+      mistakes: ['Bar dipantulkan dari dada.'],
+      easier: 'Dumbbell Floor Press',
+      harder: 'Paused Bench Press',
+    },
+  };
+
+  const runWalk = {
+    id: 'run_walk',
+    sport: 'running',
+    focus: 'aerobic',
+    name: 'Run-Walk (lari-jalan)',
+    kind: 'run',
+    equipment: 'none',
+    locations: ['outdoor', 'gym'],
+    level: 'beginner',
+    stress: ['knee'],
+    dose: '1 menit lari / 2 menit jalan',
+    cue: 'Cara paling aman memulai lari.',
+    pattern: 'run',
+    metric: 'run',
+    guide: {
+      muscles: 'Jantung-paru',
+      steps: ['Jalan cepat 5 menit.', 'Lari pelan 1 menit.'],
+      mistakes: ['Lari terlalu cepat.'],
+      easier: '30 detik lari',
+      harder: '3 menit lari',
+    },
+  };
+
+  const homeJump = {
+    id: 'home_shadow_box',
+    sport: 'gym',
+    focus: 'aerobic',
+    name: 'Indoor Marching & Shadow Box',
+    kind: 'conditioning',
+    equipment: 'none',
+    locations: ['home', 'gym'],
+    level: 'beginner',
+    stress: [],
+    dose: '3x2 menit',
+    cue: 'Jaga ritme napas tetap stabil.',
+    pattern: 'cardio',
+    metric: 'duration',
+    guide: {
+      muscles: 'Jantung-paru, bahu',
+      steps: ['Berdiri selebar bahu, gerak ritmis 2 menit.'],
+      mistakes: ['Menahan napas.'],
+      easier: 'Marching di tempat',
+      harder: 'Tambah tempo 20%',
+    },
+  };
+
+  const mockTtFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+
+    if (ttMode === 'rate_limit') {
+      return new Response(
+        JSON.stringify({ message: 'Too many requests' }),
+        { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '45' } }
+      );
+    }
+    if (ttMode === 'down') {
+      return new Response('Upstream unavailable', { status: 503 });
+    }
+
+    if (url.endsWith('/catalog/bundle')) {
+      bundleCalls += 1;
+      lastIfNoneMatch = headers['If-None-Match'] ?? '';
+      if (ttMode === 'not_modified' && lastIfNoneMatch === '"tt-etag-v1"') {
+        return new Response(null, { status: 304, headers: { ETag: '"tt-etag-v1"' } });
+      }
+      return new Response(
+        JSON.stringify({ exercises: [benchPress, runWalk, homeJump], articles: [] }),
+        { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"tt-etag-v1"' } }
+      );
+    }
+
+    if (url.endsWith('/catalog/exercises/gym_bench_press')) {
+      return new Response(JSON.stringify({ exercise: benchPress }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/catalog/exercises/run_walk')) {
+      return new Response(JSON.stringify({ exercise: runWalk }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+  };
+
+  const mockRuasFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (ruasMode === 'down') {
+      return new Response('{}', { status: 503 });
+    }
+    if (url.includes('/environment/weather')) {
+      return new Response(
+        JSON.stringify({
+          latitude: -6.9147,
+          longitude: 107.6098,
+          at: '2026-12-10T06:00:00Z',
+          temperature_c: 22.0,
+          precipitation_mm: 8.5,
+          precipitation_probability: 85,
+          wind_speed_kmh: 18,
+          source: 'Open-Meteo',
+          fetched_at: '2026-12-10T06:00:00Z',
+          stale: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/road-risks')) {
+      return new Response(
+        JSON.stringify({
+          latitude: -6.9147,
+          longitude: 107.6098,
+          radius_meters: 2000,
+          at: '2026-12-10T06:00:00Z',
+          risk_score: 7.8,
+          risk_level: 'Tinggi',
+          incident_risk: 6.5,
+          weather_risk: 8.2,
+          reasons: ['Hujan deras dan genangan air terdeteksi'],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  await startServer({
+    now: () => currentNowMs,
+    trainTrackerFetch: mockTtFetch,
+    trainTrackerConfig: { cacheTtlMs: 2_700_000, timeoutMs: 2000 },
+    ruasFetch: mockRuasFetch,
+    ruasConfig: { riskApiKey: 'ruas_mitra_key', cacheTtlMs: 300_000 },
+  });
+
+  const auth = await register('tt-tester@example.com');
+
+  // 1. Live fetch populates ETag + cache
+  const catalog1 = await request('/integrations/traintracker/exercises', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(catalog1.status, 200);
+  assert.equal(catalog1.body.source, 'live');
+  assert.equal(catalog1.body.stale, false);
+  assert.equal(catalog1.body.etag, '"tt-etag-v1"');
+  assert.equal(catalog1.body.exercises.length, 3);
+  assert.equal(bundleCalls, 1);
+
+  // 2. Within TTL uses memory cache
+  const catalog2 = await request('/integrations/traintracker/exercises?sport=gym&q=bench', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(catalog2.status, 200);
+  assert.equal(catalog2.body.source, 'cache');
+  assert.equal(catalog2.body.exercises.length, 1);
+  assert.equal(bundleCalls, 1);
+
+  // 3. After TTL expires, sends If-None-Match and refreshes on 304 Not Modified
+  currentNowMs += 2_701_000;
+  ttMode = 'not_modified';
+  const catalog3 = await request('/integrations/traintracker/exercises', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(catalog3.status, 200);
+  assert.equal(catalog3.body.source, 'live');
+  assert.equal(lastIfNoneMatch, '"tt-etag-v1"');
+
+  // 4. Exercise detail maps preset & reference fields
+  const detailRes = await request('/integrations/traintracker/exercises/gym_bench_press', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(detailRes.status, 200);
+  assert.equal(detailRes.body.sessionPreset.topic, 'Teknik Barbell Bench Press');
+  assert.equal(detailRes.body.sessionPreset.difficulty, 'Beginner');
+  assert.deepEqual(detailRes.body.reference.keyPoints, benchPress.guide.steps);
+  assert.deepEqual(detailRes.body.reference.commonMistakes, benchPress.guide.mistakes);
+  assert.equal(detailRes.body.reference.easier, 'Dumbbell Floor Press');
+  assert.equal(detailRes.body.reference.harder, 'Paused Bench Press');
+
+  // 5. Unknown ID returns 404
+  const notFoundRes = await request('/integrations/traintracker/exercises/unknown_move', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(notFoundRes.status, 404);
+
+  // 6. Priority 3 Outdoor Advice: heavy rain + high road risk -> disarankan_indoor + indoor alternatives
+  const outdoorRes = await request(
+    '/integrations/traintracker/outdoor-advice?exerciseId=run_walk&lat=-6.9147&lon=107.6098&radius=2000',
+    { token: auth.tokens.accessToken }
+  );
+  assert.equal(outdoorRes.status, 200);
+  assert.equal(outdoorRes.body.isOutdoor, true);
+  assert.equal(outdoorRes.body.safetyLevel, 'disarankan_indoor');
+  assert.equal(outdoorRes.body.basedOn, 'weather+road-risk');
+  assert.equal(outdoorRes.body.indoorAlternatives.length >= 1, true);
+  assert.equal(outdoorRes.body.indoorAlternatives[0].id, 'home_shadow_box');
+
+  // 6b. Outdoor advice when RUAS is unavailable -> tidak_diketahui without fabricating weather
+  ruasMode = 'down';
+  const outdoorDownRes = await request(
+    '/integrations/traintracker/outdoor-advice?exerciseId=run_walk&lat=-6.9500&lon=107.6380&radius=2000',
+    { token: auth.tokens.accessToken }
+  );
+  assert.equal(outdoorDownRes.status, 200);
+  assert.equal(outdoorDownRes.body.safetyLevel, 'tidak_diketahui');
+  assert.equal(outdoorDownRes.body.basedOn, 'unavailable');
+  assert.equal(outdoorDownRes.body.weather, null);
+  assert.equal(outdoorDownRes.body.indoorAlternatives.length >= 1, true);
+
+  // 7. After TTL expires and TrainTracker goes down, returns stale cache with warning
+  currentNowMs += 2_701_000;
+  ttMode = 'down';
+  const staleRes = await request('/integrations/traintracker/exercises', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(staleRes.status, 200);
+  assert.equal(staleRes.body.source, 'cache');
+  assert.equal(staleRes.body.stale, true);
+  assert.match(staleRes.body.warnings[0], /Data mungkin kedaluwarsa/);
+
+  // 8. Detail falls back to cached bundle when upstream down
+  const staleDetail = await request('/integrations/traintracker/exercises/gym_bench_press', {
+    token: auth.tokens.accessToken,
+  });
+  assert.equal(staleDetail.status, 200);
+  assert.equal(staleDetail.body.stale, true);
+
+  // 9. Fresh server with empty cache & 429 forwards Retry-After (never fabricates exercises)
+  await stopServer();
+  ttMode = 'rate_limit';
+  await startServer({
+    now: () => currentNowMs,
+    trainTrackerFetch: mockTtFetch,
+    trainTrackerConfig: { cacheTtlMs: 2_700_000, timeoutMs: 2000 },
+  });
+  const auth2 = await register('tt-rate@example.com');
+  const rateLimitTt = await request('/integrations/traintracker/exercises', {
+    token: auth2.tokens.accessToken,
+  });
+  assert.equal(rateLimitTt.status, 429);
+  assert.equal(rateLimitTt.headers.get('retry-after'), '45');
 });

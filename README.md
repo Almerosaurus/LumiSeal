@@ -12,7 +12,8 @@ LumiSeal adalah aplikasi mobile React Native/Expo untuk belajar dengan mengajari
 - Pemilihan beberapa PDF dan deduplikasi tersedia. Isi PDF belum diparsing/digunakan sebagai konteks; URI lokal tidak dikirim sebagai dokumen persisten.
 - Profile `preview` pada `eas.json` menyediakan APK, tetapi artefak APK belum dibangun.
 - Backend Open Host Service (`/api/v1/*`) dengan `X-API-Key`, kuota harian, manajemen key CLI/admin, dan webhook HMAC-SHA256 sudah tersedia untuk kelompok mitra (lihat [docs/PARTNER_API.md](docs/PARTNER_API.md)).
-- Integrasi outbound ke API kelompok **RUAS** (`https://github.com/Skyx59/ruas`, produksi `https://antislop.stei.fun/api`) tersedia pada repository melalui backend BFF proxy (`/api/integrations/ruas/*`) dengan timeout, cache bertingkat, validasi respons, fallback cache, preset studi kasus di layar Buat Sesi, dan pengiriman hasil sertifikasi pelapor di layar Penilaian (lihat [docs/RUAS_INTEGRATION.md](docs/RUAS_INTEGRATION.md)).
+- Integrasi outbound ke API kelompok **TrainTracker** (`https://oktoirghi.stei.fun/api`) tersedia untuk fitur **Belajar Teknik Olahraga** melalui proxy `/api/integrations/traintracker/*` dengan `ETag` (`If-None-Match`), cache TTL 45 menit (`AsyncStorage` + memori), label fallback **“Data mungkin kedaluwarsa”**, perbandingan referensi teknik (`keyPoints`, `commonMistakes`, `cue`, `easier`, `harder`) di layar Penilaian, serta rekomendasi kondisi luar ruangan (cuaca/risiko RUAS + alternatif indoor) untuk latihan outdoor/lari (lihat [docs/TRAINTRACKER_INTEGRATION.md](docs/TRAINTRACKER_INTEGRATION.md)).
+- Integrasi outbound ke API kelompok **RUAS** (`https://github.com/Skyx59/ruas`, produksi `https://antislop.stei.fun/api`) tersedia melalui backend BFF proxy (`/api/integrations/ruas/*`) dengan timeout, cache bertingkat, pemetaan `lumisealUserId ↔ ruasUserId` di tab Profil, evaluasi konsep wajib (`incident_type`, `severity`), serta **pending certification outbox** (**“Menunggu Sinkronisasi”**) dan retry idempoten (lihat [docs/RUAS_INTEGRATION.md](docs/RUAS_INTEGRATION.md)).
 
 ## Menjalankan aplikasi dan API lokal
 
@@ -104,16 +105,28 @@ API produksi yang sudah terverifikasi sebelumnya tetap berada di:
 - `POST /student/reply`
 - `POST /assessment/evaluate`
 
-Implementasi backend di repository sekarang menggunakan **OpenAPI 0.4.0** dan menambahkan:
+Implementasi backend di repository sekarang menggunakan **OpenAPI 0.6.0** dan menambahkan:
 
 - `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`
 - `GET /auth/me`
-- `GET/PATCH /profile`
+- `GET/PATCH /profile` (termasuk pemetaan opsional `ruasUserId`)
 - `GET /sessions`, `GET/PUT /sessions/:id`
+- `GET /integrations/traintracker/exercises`, `GET /integrations/traintracker/exercises/:id`, `GET /integrations/traintracker/outdoor-advice`
+- `GET /integrations/ruas/status`, `GET /integrations/ruas/study-cases`, `POST /integrations/ruas/certifications`, `POST /integrations/ruas/certifications/retry`
 - `POST/GET /admin/api-keys`, `DELETE /admin/api-keys/:id` (atau lewat CLI `npm run api-key`)
 - `GET /v1/usage`, `POST/GET /v1/sessions`, `GET /v1/sessions/:id`, `POST /v1/sessions/:id/{reply,complete,cancel}`, `POST /v1/student/reply`, `POST /v1/assessment/evaluate` (`X-API-Key`)
 
-Endpoint baru tersebut belum dideploy ke origin produksi. Jalankan backend lokal untuk pengembangan, lalu deploy v0.4.0 sebelum menggunakan autentikasi atau Partner API pada build produksi. Origin API menggunakan port 80; aaPanel pada port 1122 adalah panel administrasi dan bukan target tunnel/API publik.
+Endpoint baru tersebut perlu dideploy ke origin produksi sebelum dipakai pada build produksi. Jalankan backend lokal untuk pengembangan. Origin API menggunakan port 80; aaPanel pada port 1122 adalah panel administrasi dan bukan target tunnel/API publik.
+
+## Ringkasan Integrasi Kelompok Lain
+
+| Integrasi | Tujuan | Autentikasi | Cache & Timeout | Perilaku Saat API Mati | Dokumentasi |
+|---|---|---|---|---|---|
+| **TrainTracker** (`oktoirghi.stei.fun/api`) | Katalog teknik olahraga & alternatif indoor | Publik (katalog) via Bearer LumiSeal di BFF | `ETag` + TTL 45 menit (`AsyncStorage` & memori), timeout 8s | Tampilkan cache berlabel **“Data mungkin kedaluwarsa”**; error jika cache kosong (tanpa data palsu) | [TRAINTRACKER_INTEGRATION.md](docs/TRAINTRACKER_INTEGRATION.md) |
+| **RUAS** (`antislop.stei.fun/api`) | Studi kasus jalan, cuaca/risiko, & sertifikasi pelapor | `X-API-Key` di `server/.env` + `ruasUserId` di Profil | TTL 5 menit (`AsyncStorage` & memori), timeout 8s | Studi kasus pakai cache/degraded; sertifikasi masuk outbox **“Menunggu Sinkronisasi”** (tanpa sertifikasi palsu) | [RUAS_INTEGRATION.md](docs/RUAS_INTEGRATION.md) |
+
+> [!NOTE]
+> Catat kontak PIC kedua kelompok penyedia dan lampirkan screenshot/log pemanggilan API (skenario Demo A: TrainTracker + Demo B: RUAS Tersertifikasi & Menunggu Sinkronisasi) sebelum pengumpulan akhir.
 
 ## Build APK
 
@@ -127,6 +140,7 @@ Perintah tersebut memerlukan akun Expo/EAS dan kredensial build. Deploy backend 
 
 ## Pekerjaan eksternal yang tersisa
 
-1. Base URL/OpenAPI dan kredensial minimal satu API kelompok lain lagi (selain RUAS) masih diperlukan untuk memenuhi target dua integrasi keluar, serta API key `mitra` (`risk:read`) dari RUAS jika ingin mengaktifkan `/api/road-risks`.
-2. Pengujian fungsional pada perangkat fisik dan build APK melalui akun EAS masih perlu dilakukan.
-3. Parsing/retrieval isi PDF merupakan pekerjaan lanjutan di luar integrasi auth, API, dan persistensi saat ini.
+1. Isi API key `mitra` (`risk:read`) dari RUAS (`RUAS_RISK_API_KEY`) jika ingin mengaktifkan `/api/road-risks` penuh selain cuaca publik.
+2. Catat kontak PIC kelompok TrainTracker dan RUAS serta lampirkan screenshot/log bukti pemanggilan untuk video/README.
+3. Pengujian fungsional pada perangkat fisik dan build APK melalui akun EAS masih perlu dilakukan.
+4. Parsing/retrieval isi PDF merupakan pekerjaan lanjutan di luar integrasi auth, API, dan persistensi saat ini.

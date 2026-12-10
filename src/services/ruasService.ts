@@ -1,11 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {
+  RuasCertificationRetryResponse,
   RuasCertificationSubmitInput,
   RuasCertificationSubmitResponse,
   RuasStudyCasesResponse,
 } from '@/types';
 import { postJson, requestJson, shouldUseLocalFallback } from './apiClient';
 import {
+  parseRuasCertificationRetryResponse,
   parseRuasCertificationSubmitResponse,
   parseRuasStudyCasesResponse,
 } from './validators';
@@ -137,6 +139,16 @@ export const RuasService = {
       '/integrations/ruas/certifications',
       input,
       { validate: parseRuasCertificationSubmitResponse }
+    );
+  },
+
+  async retryPendingCertifications(
+    sessionId?: string
+  ): Promise<RuasCertificationRetryResponse> {
+    return postJson<RuasCertificationRetryResponse>(
+      '/integrations/ruas/certifications/retry',
+      sessionId ? { sessionId } : {},
+      { validate: parseRuasCertificationRetryResponse }
     );
   },
 

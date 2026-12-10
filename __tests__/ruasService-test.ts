@@ -133,7 +133,7 @@ describe('RuasService', () => {
     expect(await AsyncStorage.getItem('lumiseal-ruas-cache-v1')).toBeNull();
   });
 
-  test('submits certification directly via postJson without local fallback', async () => {
+  test('submits certification directly via postJson and supports synced and pending_sync responses', async () => {
     const session = makeSession({ id: 'session-ruas-1', status: 'completed' });
     const cert = {
       sessionId: session.id,
@@ -146,7 +146,8 @@ describe('RuasService', () => {
       submittedAt: '2026-12-10T04:00:01Z',
       misconceptionCodes: [],
     };
-    mockedPost.mockResolvedValue({
+    mockedPost.mockResolvedValueOnce({
+      status: 'synced',
       certification: cert,
       session: { ...session, ruasCertification: cert },
     });
@@ -157,7 +158,10 @@ describe('RuasService', () => {
       guideVersion: '2026-12',
     });
 
-    expect(result.certification.passed).toBe(true);
+    expect(result.status).toBe('synced');
+    if (result.status === 'synced') {
+      expect(result.certification.passed).toBe(true);
+    }
     expect(mockedPost).toHaveBeenCalledWith(
       '/integrations/ruas/certifications',
       {
@@ -165,6 +169,45 @@ describe('RuasService', () => {
         ruasUserId: cert.ruasUserId,
         guideVersion: '2026-12',
       },
+      expect.objectContaining({ validate: expect.any(Function) })
+    );
+
+    const pending = {
+      sessionId: session.id,
+      ruasUserId: cert.ruasUserId,
+      guideVersion: '1.0',
+      score: 85,
+      misconceptionCodes: [],
+      status: 'pending_sync' as const,
+      attempts: 1,
+      lastError: 'RUAS down',
+      createdAt: '2026-12-10T04:00:00Z',
+      updatedAt: '2026-12-10T04:00:00Z',
+    };
+    mockedPost.mockResolvedValueOnce({
+      status: 'pending_sync',
+      pending,
+      session: { ...session, ruasCertificationPending: pending },
+    });
+
+    const queued = await RuasService.submitCertification({
+      sessionId: session.id,
+      ruasUserId: cert.ruasUserId,
+    });
+    expect(queued.status).toBe('pending_sync');
+
+    mockedPost.mockResolvedValueOnce({
+      processed: 1,
+      synced: 1,
+      pending: 0,
+      conflicts: 0,
+      sessions: [{ ...session, ruasCertification: cert }],
+    });
+    const retried = await RuasService.retryPendingCertifications(session.id);
+    expect(retried.synced).toBe(1);
+    expect(mockedPost).toHaveBeenLastCalledWith(
+      '/integrations/ruas/certifications/retry',
+      { sessionId: session.id },
       expect.objectContaining({ validate: expect.any(Function) })
     );
   });

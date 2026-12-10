@@ -33,9 +33,9 @@ export const OPENAPI_SPEC = {
   openapi: '3.0.3',
   info: {
     title: 'LumiSeal API',
-    version: '0.5.0',
+    version: '0.6.0',
     description:
-      'API untuk LumiSeal (Learning by Teaching): autentikasi, profil, sesi belajar, interaksi murid AI (Lumi), evaluasi penjelasan, Partner Open Host Service (/api/v1) dengan X-API-Key, serta integrasi outbound ke RUAS (/integrations/ruas). Semua endpoint juga tersedia dengan prefix /api.',
+      'API untuk LumiSeal (Learning by Teaching): autentikasi, profil, sesi belajar, interaksi murid AI (Lumi), evaluasi penjelasan, Partner Open Host Service (/api/v1) dengan X-API-Key, integrasi outbound ke RUAS (/integrations/ruas) dengan pending outbox, serta integrasi outbound ke TrainTracker (/integrations/traintracker). Semua endpoint juga tersedia dengan prefix /api.',
   },
   servers: [
     {
@@ -189,6 +189,7 @@ export const OPENAPI_SPEC = {
             name: { type: 'string', maxLength: 100 },
             role: { type: 'string', maxLength: 100 },
             bio: { type: 'string', maxLength: 2000 },
+            ruasUserId: { type: 'string', format: 'uuid', nullable: true },
           },
         }),
         responses: {
@@ -321,17 +322,103 @@ export const OPENAPI_SPEC = {
           '200': JSON_RESPONSE('Hasil sertifikasi tercatat di RUAS', {
             $ref: '#/components/schemas/RuasCertificationSubmitResponse',
           }),
+          '202': JSON_RESPONSE('RUAS sedang tidak tersedia/cooldown; disimpan di pending certification outbox (Menunggu Sinkronisasi)', {
+            $ref: '#/components/schemas/RuasCertificationPendingResponse',
+          }),
           '400': ERROR_RESPONSES['400'],
           '401': ERROR_RESPONSES['401'],
-          '404': JSON_RESPONSE('Sesi tidak ditemukan', { $ref: '#/components/schemas/Error' }),
-          '409': JSON_RESPONSE('Sesi belum selesai atau ditolak oleh RUAS (sudah lulus/jeda 24 jam)', {
+          '404': JSON_RESPONSE('Sesi atau akun RUAS tidak ditemukan', { $ref: '#/components/schemas/Error' }),
+          '409': JSON_RESPONSE('Sesi belum selesai atau ditolak oleh RUAS (konflik hasil/sudah lulus/jeda 24 jam)', {
             $ref: '#/components/schemas/Error',
           }),
-          '429': JSON_RESPONSE('Batas kuota atau rate limit RUAS terlampaui', {
+          '429': JSON_RESPONSE('Batas kuota atau Retry-After RUAS masih berlaku', {
             $ref: '#/components/schemas/Error',
           }),
           '502': JSON_RESPONSE('Kredensial API key RUAS ditolak', { $ref: '#/components/schemas/Error' }),
           '503': JSON_RESPONSE('Layanan RUAS tidak tersedia', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/integrations/ruas/certifications/retry': {
+      post: {
+        summary: 'Kirim ulang antrean sertifikasi RUAS yang berstatus pending_sync secara idempoten',
+        security: BEARER,
+        requestBody: JSON_BODY({
+          type: 'object',
+          properties: {
+            sessionId: { type: 'string' },
+          },
+        }),
+        responses: {
+          '200': JSON_RESPONSE('Ringkasan pemrosesan ulang outbox RUAS', {
+            type: 'object',
+            required: ['processed', 'synced', 'pending', 'conflicts', 'sessions'],
+            properties: {
+              processed: { type: 'integer' },
+              synced: { type: 'integer' },
+              pending: { type: 'integer' },
+              conflicts: { type: 'integer' },
+              sessions: {
+                type: 'array',
+                items: { $ref: '#/components/schemas/LearningSession' },
+              },
+            },
+          }),
+          '401': ERROR_RESPONSES['401'],
+        },
+      },
+    },
+    '/integrations/traintracker/exercises': {
+      get: {
+        summary: 'Ambil katalog latihan olahraga TrainTracker (ETag + TTL cache 45 menit)',
+        security: BEARER,
+        parameters: [
+          { name: 'sport', in: 'query', schema: { type: 'string' } },
+          { name: 'q', in: 'query', schema: { type: 'string' } },
+          { name: 'level', in: 'query', schema: { type: 'string' } },
+          { name: 'location', in: 'query', schema: { type: 'string' } },
+          { name: 'refresh', in: 'query', schema: { type: 'string' } },
+        ],
+        responses: {
+          '200': JSON_RESPONSE('Daftar latihan TrainTracker (live atau cache stale)', {
+            type: 'object',
+          }),
+          '401': ERROR_RESPONSES['401'],
+          '429': JSON_RESPONSE('Batas permintaan TrainTracker tercapai', { $ref: '#/components/schemas/Error' }),
+          '503': JSON_RESPONSE('Katalog TrainTracker tidak tersedia dan cache kosong', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/integrations/traintracker/exercises/{exerciseId}': {
+      parameters: [
+        { name: 'exerciseId', in: 'path', required: true, schema: { type: 'string' } },
+      ],
+      get: {
+        summary: 'Ambil detail gerakan TrainTracker + preset topik LumiSeal + referensi evaluasi',
+        security: BEARER,
+        responses: {
+          '200': JSON_RESPONSE('Detail latihan TrainTracker', { type: 'object' }),
+          '401': ERROR_RESPONSES['401'],
+          '404': JSON_RESPONSE('Latihan tidak ditemukan', { $ref: '#/components/schemas/Error' }),
+          '503': JSON_RESPONSE('Detail TrainTracker tidak tersedia', { $ref: '#/components/schemas/Error' }),
+        },
+      },
+    },
+    '/integrations/traintracker/outdoor-advice': {
+      get: {
+        summary: 'Rekomendasi latihan outdoor berdasarkan cuaca/risiko RUAS dan alternatif indoor TrainTracker',
+        security: BEARER,
+        parameters: [
+          { name: 'exerciseId', in: 'query', required: true, schema: { type: 'string' } },
+          { name: 'lat', in: 'query', schema: { type: 'number', default: -6.9147 } },
+          { name: 'lon', in: 'query', schema: { type: 'number', default: 107.6098 } },
+          { name: 'radius', in: 'query', schema: { type: 'number', default: 2000 } },
+        ],
+        responses: {
+          '200': JSON_RESPONSE('Rekomendasi kondisi luar ruangan dan alternatif indoor', { type: 'object' }),
+          '400': ERROR_RESPONSES['400'],
+          '401': ERROR_RESPONSES['401'],
+          '404': JSON_RESPONSE('Latihan tidak ditemukan', { $ref: '#/components/schemas/Error' }),
         },
       },
     },
@@ -608,6 +695,7 @@ export const OPENAPI_SPEC = {
           name: { type: 'string' },
           role: { type: 'string' },
           bio: { type: 'string' },
+          ruasUserId: { type: 'string', format: 'uuid', nullable: true },
         },
       },
       Tokens: {
@@ -689,7 +777,9 @@ export const OPENAPI_SPEC = {
           updatedAt: { type: 'string', format: 'date-time' },
           completedAt: { type: 'string', format: 'date-time' },
           assessment: { $ref: '#/components/schemas/Assessment' },
+          trainTrackerReference: { type: 'object' },
           ruasCertification: { $ref: '#/components/schemas/RuasCertificationRecord' },
+          ruasCertificationPending: { $ref: '#/components/schemas/RuasCertificationPendingRecord' },
         },
       },
       SessionResponse: {
@@ -894,12 +984,40 @@ export const OPENAPI_SPEC = {
           guideVersion: { type: 'string' },
         },
       },
+      RuasCertificationPendingRecord: {
+        type: 'object',
+        required: ['sessionId', 'ruasUserId', 'guideVersion', 'score', 'misconceptionCodes', 'status', 'attempts', 'lastError', 'createdAt', 'updatedAt'],
+        properties: {
+          sessionId: { type: 'string' },
+          ruasUserId: { type: 'string', format: 'uuid' },
+          guideVersion: { type: 'string' },
+          score: { type: 'number', minimum: 0, maximum: 100 },
+          misconceptionCodes: { type: 'array', items: { type: 'string' } },
+          status: { type: 'string', enum: ['pending_sync', 'conflict'] },
+          attempts: { type: 'integer' },
+          lastError: { type: 'string' },
+          retryAfterAt: { type: 'string', format: 'date-time' },
+          createdAt: { type: 'string', format: 'date-time' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
       RuasCertificationSubmitResponse: {
         type: 'object',
-        required: ['certification', 'session'],
+        required: ['status', 'certification', 'session'],
         properties: {
+          status: { type: 'string', enum: ['synced'] },
           certification: { $ref: '#/components/schemas/RuasCertificationRecord' },
           session: { $ref: '#/components/schemas/LearningSession' },
+        },
+      },
+      RuasCertificationPendingResponse: {
+        type: 'object',
+        required: ['status', 'pending', 'session'],
+        properties: {
+          status: { type: 'string', enum: ['pending_sync'] },
+          pending: { $ref: '#/components/schemas/RuasCertificationPendingRecord' },
+          session: { $ref: '#/components/schemas/LearningSession' },
+          retryAfterSeconds: { type: 'integer' },
         },
       },
     },

@@ -9,3 +9,4 @@ export { LoadingState } from './LoadingState';
 export { ErrorState } from './ErrorState';
 export { SyncNotice } from './SyncNotice';
 export { RuasCaseCard } from './RuasCaseCard';
+export { TrainTrackerExerciseCard } from './TrainTrackerExerciseCard';

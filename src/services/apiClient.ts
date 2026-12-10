@@ -15,11 +15,27 @@ export class ApiError extends Error {
   constructor(
     public readonly kind: ApiErrorKind,
     message: string,
-    public readonly status?: number
+    public readonly status?: number,
+    public readonly retryAfterSeconds?: number
   ) {
     super(message);
     this.name = 'ApiError';
   }
+}
+
+function parseRetryAfterHeader(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const numeric = Number(trimmed);
+  if (Number.isFinite(numeric) && numeric >= 0) {
+    return Math.ceil(numeric);
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    return Math.max(0, Math.ceil((parsedDate - Date.now()) / 1000));
+  }
+  return undefined;
 }
 
 export interface ApiRequestOptions<TResponse> {
@@ -119,13 +135,16 @@ export async function requestJson<TResponse>(
 
     if (!response.ok) {
       const message = await readErrorMessage(response);
+      const retryAfterSeconds = parseRetryAfterHeader(
+        response.headers?.get?.('retry-after') ?? null
+      );
       if (response.status === 401) {
-        throw new ApiError('auth', message, response.status);
+        throw new ApiError('auth', message, response.status, retryAfterSeconds);
       }
       if (response.status >= 500) {
-        throw new ApiError('server', message, response.status);
+        throw new ApiError('server', message, response.status, retryAfterSeconds);
       }
-      throw new ApiError('http', message, response.status);
+      throw new ApiError('http', message, response.status, retryAfterSeconds);
     }
 
     let data: unknown;

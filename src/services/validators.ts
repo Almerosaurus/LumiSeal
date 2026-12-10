@@ -6,9 +6,12 @@ import type {
   Difficulty,
   LearningSession,
   ReplyType,
+  RuasCertificationPendingRecord,
   RuasCertificationRecord,
+  RuasCertificationRetryResponse,
   RuasCertificationSubmitResponse,
   RuasCertificationTier,
+  RuasGuideInfo,
   RuasIncidentSummary,
   RuasIncidentType,
   RuasRoadRiskSummary,
@@ -17,6 +20,13 @@ import type {
   RuasStudyCasesResponse,
   RuasWeatherSummary,
   StudentReply,
+  TrainTrackerCatalogResponse,
+  TrainTrackerExercise,
+  TrainTrackerExerciseDetailResponse,
+  TrainTrackerExerciseReference,
+  TrainTrackerLevel,
+  TrainTrackerOutdoorAdviceResponse,
+  TrainTrackerOutdoorSafetyLevel,
 } from '@/types';
 
 const REPLY_TYPES = new Set<ReplyType>([
@@ -64,11 +74,107 @@ function finiteScore(value: unknown, label: string): number {
   return value;
 }
 
-function stringArray(value: unknown, label: string): string[] {
+function stringArray(
+  value: unknown,
+  label: string,
+  allowEmpty = false
+): string[] {
   if (!Array.isArray(value)) {
     throw new Error(`${label} harus berupa array string.`);
   }
-  return value.map((item, index) => text(item, `${label}[${index}]`));
+  return value.map((item, index) => text(item, `${label}[${index}]`, allowEmpty));
+}
+
+function parseTrainTrackerLevel(value: unknown): TrainTrackerLevel {
+  if (
+    value === 'beginner' ||
+    value === 'intermediate' ||
+    value === 'advanced'
+  ) {
+    return value;
+  }
+  throw new Error('level TrainTracker tidak valid.');
+}
+
+export function parseTrainTrackerExercise(value: unknown): TrainTrackerExercise {
+  const body = record(value, 'TrainTrackerExercise');
+  const guide = record(body.guide, 'exercise.guide');
+  return {
+    id: text(body.id, 'exercise.id'),
+    sport: text(body.sport, 'exercise.sport'),
+    focus: text(body.focus, 'exercise.focus', true),
+    name: text(body.name, 'exercise.name'),
+    kind: text(body.kind, 'exercise.kind', true),
+    equipment: text(body.equipment, 'exercise.equipment', true),
+    locations: stringArray(body.locations, 'exercise.locations'),
+    level: parseTrainTrackerLevel(body.level),
+    stress: Array.isArray(body.stress)
+      ? stringArray(body.stress, 'exercise.stress', true)
+      : [],
+    dose: text(body.dose, 'exercise.dose', true),
+    cue: text(body.cue, 'exercise.cue', true),
+    pattern: text(body.pattern, 'exercise.pattern', true),
+    metric: text(body.metric, 'exercise.metric', true),
+    guide: {
+      muscles: text(guide.muscles, 'exercise.guide.muscles', true),
+      steps: stringArray(guide.steps, 'exercise.guide.steps', true),
+      mistakes: stringArray(guide.mistakes, 'exercise.guide.mistakes', true),
+      easier: text(guide.easier, 'exercise.guide.easier', true),
+      harder: text(guide.harder, 'exercise.guide.harder', true),
+    },
+  };
+}
+
+export function parseTrainTrackerReference(
+  value: unknown
+): TrainTrackerExerciseReference {
+  const body = record(value, 'TrainTrackerExerciseReference');
+  return {
+    exerciseId: text(body.exerciseId, 'reference.exerciseId'),
+    name: text(body.name, 'reference.name'),
+    sport: text(body.sport, 'reference.sport'),
+    focus: text(body.focus, 'reference.focus', true),
+    level: parseTrainTrackerLevel(body.level),
+    locations: stringArray(body.locations, 'reference.locations'),
+    muscles: text(body.muscles, 'reference.muscles', true),
+    keyPoints: stringArray(body.keyPoints, 'reference.keyPoints', true),
+    commonMistakes: stringArray(
+      body.commonMistakes,
+      'reference.commonMistakes',
+      true
+    ),
+    cue: text(body.cue, 'reference.cue', true),
+    easier: text(body.easier, 'reference.easier', true),
+    harder: text(body.harder, 'reference.harder', true),
+    fetchedAt: text(body.fetchedAt, 'reference.fetchedAt'),
+    stale: Boolean(body.stale),
+  };
+}
+
+export function parseRuasCertificationPendingRecord(
+  value: unknown
+): RuasCertificationPendingRecord {
+  const body = record(value, 'RuasCertificationPendingRecord');
+  if (body.status !== 'pending_sync' && body.status !== 'conflict') {
+    throw new Error('pending.status tidak valid.');
+  }
+  return {
+    sessionId: text(body.sessionId, 'pending.sessionId'),
+    ruasUserId: text(body.ruasUserId, 'pending.ruasUserId'),
+    guideVersion: text(body.guideVersion, 'pending.guideVersion'),
+    score: finiteScore(body.score, 'pending.score'),
+    misconceptionCodes: stringArray(
+      body.misconceptionCodes,
+      'pending.misconceptionCodes',
+      true
+    ),
+    status: body.status,
+    attempts: finiteNumber(body.attempts, 'pending.attempts'),
+    lastError: text(body.lastError, 'pending.lastError', true),
+    retryAfterAt: optionalText(body.retryAfterAt, 'pending.retryAfterAt'),
+    createdAt: text(body.createdAt, 'pending.createdAt'),
+    updatedAt: text(body.updatedAt, 'pending.updatedAt'),
+  };
 }
 
 function parseReplyType(value: unknown): ReplyType {
@@ -166,21 +272,33 @@ export function parseLearningSession(value: unknown): LearningSession {
       body.assessment === undefined || body.assessment === null
         ? undefined
         : parseAssessment(body.assessment),
+    trainTrackerReference:
+      body.trainTrackerReference === undefined ||
+      body.trainTrackerReference === null
+        ? undefined
+        : parseTrainTrackerReference(body.trainTrackerReference),
     ruasCertification:
       body.ruasCertification === undefined || body.ruasCertification === null
         ? undefined
         : parseRuasCertificationRecord(body.ruasCertification),
+    ruasCertificationPending:
+      body.ruasCertificationPending === undefined ||
+      body.ruasCertificationPending === null
+        ? undefined
+        : parseRuasCertificationPendingRecord(body.ruasCertificationPending),
   };
 }
 
 export function parseUser(value: unknown): AuthUser {
   const body = record(value, 'user');
+  const ruasUserId = optionalText(body.ruasUserId, 'user.ruasUserId');
   return {
     id: text(body.id, 'user.id'),
     email: text(body.email, 'user.email'),
     name: text(body.name, 'user.name'),
     role: text(body.role, 'user.role', true),
     bio: text(body.bio, 'user.bio', true),
+    ...(ruasUserId ? { ruasUserId } : {}),
   };
 }
 
@@ -411,6 +529,16 @@ function parseRuasStudyCase(value: unknown, index: number): RuasStudyCase {
   };
 }
 
+function parseRuasGuideInfo(value: unknown): RuasGuideInfo {
+  const body = record(value, 'guide');
+  return {
+    configured: Boolean(body.configured),
+    version: optionalText(body.version, 'guide.version'),
+    pdfUrl: optionalText(body.pdfUrl, 'guide.pdfUrl'),
+    reason: optionalText(body.reason, 'guide.reason'),
+  };
+}
+
 export function parseRuasStudyCasesResponse(
   value: unknown
 ): RuasStudyCasesResponse {
@@ -443,6 +571,9 @@ export function parseRuasStudyCasesResponse(
     warnings: Array.isArray(body.warnings)
       ? body.warnings.map((w, idx) => text(w, `warnings[${idx}]`))
       : [],
+    ...(body.guide === undefined || body.guide === null
+      ? {}
+      : { guide: parseRuasGuideInfo(body.guide) }),
     weather:
       body.weather === null || body.weather === undefined
         ? null
@@ -460,8 +591,159 @@ export function parseRuasCertificationSubmitResponse(
   value: unknown
 ): RuasCertificationSubmitResponse {
   const body = record(value, 'RuasCertificationSubmitResponse');
+  if (body.status === 'pending_sync') {
+    const retryAfterSeconds =
+      body.retryAfterSeconds === undefined || body.retryAfterSeconds === null
+        ? undefined
+        : finiteNumber(body.retryAfterSeconds, 'retryAfterSeconds');
+    return {
+      status: 'pending_sync',
+      pending: parseRuasCertificationPendingRecord(body.pending),
+      session: parseLearningSession(body.session),
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+    };
+  }
   return {
+    status: 'synced',
     certification: parseRuasCertificationRecord(body.certification),
     session: parseLearningSession(body.session),
+  };
+}
+
+export function parseRuasCertificationRetryResponse(
+  value: unknown
+): RuasCertificationRetryResponse {
+  const body = record(value, 'RuasCertificationRetryResponse');
+  if (!Array.isArray(body.sessions)) {
+    throw new Error('sessions harus berupa array.');
+  }
+  return {
+    processed: finiteNumber(body.processed, 'processed'),
+    synced: finiteNumber(body.synced, 'synced'),
+    pending: finiteNumber(body.pending, 'pending'),
+    conflicts: finiteNumber(body.conflicts, 'conflicts'),
+    sessions: body.sessions.map(parseLearningSession),
+  };
+}
+
+export function parseTrainTrackerCatalogResponse(
+  value: unknown
+): TrainTrackerCatalogResponse {
+  const body = record(value, 'TrainTrackerCatalogResponse');
+  if (body.source !== 'live' && body.source !== 'cache') {
+    throw new Error('source katalog TrainTracker tidak valid.');
+  }
+  if (!Array.isArray(body.exercises)) {
+    throw new Error('exercises harus berupa array.');
+  }
+  return {
+    source: body.source,
+    stale: Boolean(body.stale),
+    etag: nullableText(body.etag, 'etag'),
+    fetchedAt: text(body.fetchedAt, 'fetchedAt'),
+    expiresAt: text(body.expiresAt, 'expiresAt'),
+    total: finiteNumber(body.total, 'total'),
+    sports: Array.isArray(body.sports)
+      ? stringArray(body.sports, 'sports', true)
+      : [],
+    exercises: body.exercises.map(parseTrainTrackerExercise),
+    warnings: Array.isArray(body.warnings)
+      ? stringArray(body.warnings, 'warnings', true)
+      : [],
+  };
+}
+
+export function parseTrainTrackerExerciseDetailResponse(
+  value: unknown
+): TrainTrackerExerciseDetailResponse {
+  const body = record(value, 'TrainTrackerExerciseDetailResponse');
+  if (body.source !== 'live' && body.source !== 'cache') {
+    throw new Error('source detail TrainTracker tidak valid.');
+  }
+  const preset = record(body.sessionPreset, 'sessionPreset');
+  if (
+    typeof preset.difficulty !== 'string' ||
+    !DIFFICULTIES.has(preset.difficulty as Difficulty)
+  ) {
+    throw new Error('sessionPreset.difficulty tidak valid.');
+  }
+  return {
+    source: body.source,
+    stale: Boolean(body.stale),
+    fetchedAt: text(body.fetchedAt, 'fetchedAt'),
+    exercise: parseTrainTrackerExercise(body.exercise),
+    reference: parseTrainTrackerReference(body.reference),
+    sessionPreset: {
+      topic: text(preset.topic, 'sessionPreset.topic'),
+      objectives: text(preset.objectives, 'sessionPreset.objectives'),
+      difficulty: preset.difficulty as Difficulty,
+    },
+    warnings: Array.isArray(body.warnings)
+      ? stringArray(body.warnings, 'warnings', true)
+      : [],
+  };
+}
+
+function parseOutdoorSafetyLevel(value: unknown): TrainTrackerOutdoorSafetyLevel {
+  if (
+    value === 'aman' ||
+    value === 'waspada' ||
+    value === 'disarankan_indoor' ||
+    value === 'tidak_diketahui'
+  ) {
+    return value;
+  }
+  throw new Error('safetyLevel tidak valid.');
+}
+
+export function parseTrainTrackerOutdoorAdviceResponse(
+  value: unknown
+): TrainTrackerOutdoorAdviceResponse {
+  const body = record(value, 'TrainTrackerOutdoorAdviceResponse');
+  const area = record(body.area, 'area');
+  if (
+    body.basedOn !== 'weather+road-risk' &&
+    body.basedOn !== 'weather-only' &&
+    body.basedOn !== 'unavailable'
+  ) {
+    throw new Error('basedOn tidak valid.');
+  }
+  if (!Array.isArray(body.indoorAlternatives)) {
+    throw new Error('indoorAlternatives harus berupa array.');
+  }
+  return {
+    exerciseId: text(body.exerciseId, 'exerciseId'),
+    exerciseName: text(body.exerciseName, 'exerciseName'),
+    isOutdoor: Boolean(body.isOutdoor),
+    area: {
+      lat: finiteNumber(area.lat, 'area.lat'),
+      lon: finiteNumber(area.lon, 'area.lon'),
+      radius: finiteNumber(area.radius, 'area.radius'),
+    },
+    safetyLevel: parseOutdoorSafetyLevel(body.safetyLevel),
+    basedOn: body.basedOn,
+    summary: text(body.summary, 'summary'),
+    reasons: Array.isArray(body.reasons)
+      ? stringArray(body.reasons, 'reasons', true)
+      : [],
+    bestTimeSuggestion: text(
+      body.bestTimeSuggestion,
+      'bestTimeSuggestion',
+      true
+    ),
+    weather:
+      body.weather === null || body.weather === undefined
+        ? null
+        : parseRuasWeather(body.weather),
+    roadRisk:
+      body.roadRisk === null || body.roadRisk === undefined
+        ? null
+        : parseRuasRoadRisk(body.roadRisk),
+    indoorAlternatives: body.indoorAlternatives.map(parseTrainTrackerExercise),
+    warnings: Array.isArray(body.warnings)
+      ? stringArray(body.warnings, 'warnings', true)
+      : [],
+    fetchedAt: text(body.fetchedAt, 'fetchedAt'),
+    stale: Boolean(body.stale),
   };
 }

@@ -46,17 +46,55 @@ export interface RuasClientConfig {
   riskApiKey?: string;
   timeoutMs?: number;
   cacheTtlMs?: number;
+  simulateUnavailable?: boolean;
   fetchImpl?: typeof fetch;
   now?: () => number;
 }
 
 export class RuasHttpError extends HttpError {
   readonly retryAfter?: string;
+  readonly retryAfterSeconds?: number;
+  readonly retryable: boolean;
+  readonly conflict: boolean;
 
-  constructor(status: number, message: string, retryAfter?: string) {
+  constructor(
+    status: number,
+    message: string,
+    options:
+      | string
+      | {
+          retryAfter?: string;
+          retryAfterSeconds?: number;
+          retryable?: boolean;
+          conflict?: boolean;
+        } = {}
+  ) {
     super(status, message);
-    this.retryAfter = retryAfter;
+    const normalized =
+      typeof options === 'string' ? { retryAfter: options } : options;
+    this.retryAfter = normalized.retryAfter;
+    this.retryAfterSeconds = normalized.retryAfterSeconds;
+    this.retryable = Boolean(normalized.retryable);
+    this.conflict = Boolean(normalized.conflict);
   }
+}
+
+export function parseRetryAfterSeconds(
+  rawHeader: string | undefined,
+  nowMs = Date.now()
+): number | undefined {
+  if (!rawHeader) return undefined;
+  const trimmed = rawHeader.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.max(1, Math.ceil(seconds));
+  }
+  const timestampMs = Date.parse(trimmed);
+  if (Number.isFinite(timestampMs)) {
+    return Math.max(1, Math.ceil((timestampMs - nowMs) / 1000));
+  }
+  return undefined;
 }
 
 class RuasUpstreamError extends Error {
@@ -83,13 +121,39 @@ interface CacheEntry {
   data: RuasStudyCasesResponse;
 }
 
+export interface RuasOutdoorConditions {
+  area: {
+    lat: number;
+    lon: number;
+    radius: number;
+  };
+  source: 'live' | 'cache' | 'degraded';
+  stale: boolean;
+  fetchedAt: string;
+  riskApiAvailable: boolean;
+  weather: RuasWeatherSummary | null;
+  roadRisk: RuasRoadRiskSummary | null;
+  warnings: string[];
+}
+
+interface OutdoorCacheEntry {
+  cachedAtMs: number;
+  data: RuasOutdoorConditions;
+}
+
 export interface RuasClient {
   getStatus(): Promise<RuasStatusResponse>;
+  getGuideInfo(): Promise<RuasGuideInfo>;
   getStudyCases(coords: {
     lat: number;
     lon: number;
     radius: number;
   }): Promise<RuasStudyCasesResponse>;
+  getOutdoorConditions(coords: {
+    lat: number;
+    lon: number;
+    radius: number;
+  }): Promise<RuasOutdoorConditions>;
   submitCertification(input: {
     sessionId: string;
     ruasUserId: string;
@@ -386,9 +450,13 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
     0,
     3_600_000
   );
+  const simulateUnavailable =
+    config.simulateUnavailable ??
+    process.env.RUAS_SIMULATE_UNAVAILABLE?.trim().toLowerCase() === 'true';
   const fetchImpl = config.fetchImpl ?? fetch;
   const now = config.now ?? (() => Date.now());
   const studyCaseCache = new Map<string, CacheEntry>();
+  const outdoorCache = new Map<string, OutdoorCacheEntry>();
 
   async function fetchRuasJson<T>(
     path: string,
@@ -508,6 +576,8 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
   }
 
   return {
+    getGuideInfo: resolveGuideInfo,
+
     async getStatus(): Promise<RuasStatusResponse> {
       const warnings: string[] = [];
       let integrationUsage: RuasDeveloperUsage | null = null;
@@ -580,7 +650,7 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
       }
 
       const warnings: string[] = [];
-      const [incidentsRes, weatherRes, riskRes] = await Promise.all([
+      const [incidentsRes, weatherRes, riskRes, guide] = await Promise.all([
         fetchRuasJson(
           `/incidents?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}&radius=${encodeURIComponent(String(Math.round(radius)))}&limit=10`,
           { parse: parseIncidents }
@@ -604,6 +674,7 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
               (error: unknown) => ({ ok: false as const, error })
             )
           : Promise.resolve(null),
+        resolveGuideInfo(),
       ]);
 
       const incidents = incidentsRes.ok ? incidentsRes.value : null;
@@ -648,11 +719,15 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
         }
       }
 
+      const guidePreset = buildGuidePresetStudyCase(
+        guide.configured ? guide.version : undefined
+      );
       const anySuccess = Boolean(incidents || weather || roadRisk);
       if (!anySuccess) {
         if (cached) {
           return {
             ...cached.data,
+            guide,
             source: 'cache',
             stale: true,
             warnings: [
@@ -669,16 +744,17 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
           fetchedAt: new Date(currentMs).toISOString(),
           riskApiAvailable: false,
           warnings,
+          guide,
           weather: null,
           roadRisk: null,
           incidents: [],
-          studyCases: [buildGuidePresetStudyCase()],
+          studyCases: [guidePreset],
         };
       }
 
       const incidentList = incidents ?? [];
       const studyCases: RuasStudyCase[] = [
-        buildGuidePresetStudyCase(),
+        guidePreset,
         ...incidentList
           .slice(0, MAX_INCIDENT_CASES)
           .map((item) => buildIncidentStudyCase(item, weather, roadRisk)),
@@ -691,6 +767,7 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
         fetchedAt: new Date(currentMs).toISOString(),
         riskApiAvailable: Boolean(roadRisk),
         warnings,
+        guide,
         weather,
         roadRisk,
         incidents: incidentList,
@@ -705,6 +782,110 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
       return payload;
     },
 
+    async getOutdoorConditions({
+      lat,
+      lon,
+      radius,
+    }): Promise<RuasOutdoorConditions> {
+      const cacheKey = `${lat.toFixed(3)}:${lon.toFixed(3)}:${Math.round(radius)}`;
+      const currentMs = now();
+      const cached = outdoorCache.get(cacheKey);
+      if (cached && cacheTtlMs > 0 && currentMs - cached.cachedAtMs < cacheTtlMs) {
+        return {
+          ...cached.data,
+          source: 'cache',
+          stale: false,
+        };
+      }
+
+      const warnings: string[] = [];
+      const [weatherRes, riskRes] = await Promise.all([
+        fetchRuasJson(
+          `/environment/weather?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}`,
+          { parse: parseWeather }
+        ).then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error })
+        ),
+        riskApiKey
+          ? fetchRuasJson(
+              `/road-risks?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}&radius=${encodeURIComponent(String(Math.round(radius)))}`,
+              { apiKey: riskApiKey, parse: parseRoadRisk }
+            ).then(
+              (value) => ({ ok: true as const, value }),
+              (error: unknown) => ({ ok: false as const, error })
+            )
+          : Promise.resolve(null),
+      ]);
+
+      const weather = weatherRes.ok ? weatherRes.value : null;
+      const roadRisk = riskRes && riskRes.ok ? riskRes.value : null;
+
+      if (!weatherRes.ok) {
+        warnings.push(
+          `Cuaca RUAS gagal diambil: ${
+            weatherRes.error instanceof Error
+              ? weatherRes.error.message
+              : 'kesalahan upstream.'
+          }`
+        );
+      }
+
+      if (!riskApiKey) {
+        warnings.push(
+          'RUAS Risk API (/road-risks) memerlukan API key dengan scope risk:read; penilaian menggunakan basis cuaca RUAS.'
+        );
+      } else if (riskRes && !riskRes.ok) {
+        warnings.push(
+          `Risk API RUAS tidak tersedia: ${
+            riskRes.error instanceof Error
+              ? riskRes.error.message
+              : 'kesalahan upstream.'
+          }`
+        );
+      }
+
+      if (!weather && !roadRisk) {
+        if (cached) {
+          return {
+            ...cached.data,
+            source: 'cache',
+            stale: true,
+            warnings: [
+              ...warnings,
+              'Data cuaca/risiko RUAS mungkin kedaluwarsa — menampilkan cache terakhir.',
+            ],
+          };
+        }
+        return {
+          area: { lat, lon, radius },
+          source: 'degraded',
+          stale: true,
+          fetchedAt: new Date(currentMs).toISOString(),
+          riskApiAvailable: false,
+          weather: null,
+          roadRisk: null,
+          warnings,
+        };
+      }
+
+      const payload: RuasOutdoorConditions = {
+        area: { lat, lon, radius },
+        source: 'live',
+        stale: false,
+        fetchedAt: new Date(currentMs).toISOString(),
+        riskApiAvailable: Boolean(roadRisk),
+        weather,
+        roadRisk,
+        warnings,
+      };
+      outdoorCache.set(cacheKey, {
+        cachedAtMs: currentMs,
+        data: payload,
+      });
+      return payload;
+    },
+
     async submitCertification({
       sessionId,
       ruasUserId,
@@ -713,9 +894,17 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
       misconceptionCodes,
     }): Promise<RuasCertificationRecord> {
       if (!integrationApiKey) {
-        throw new HttpError(
+        throw new RuasHttpError(
           503,
-          'Integrasi sertifikasi RUAS belum dikonfigurasi (RUAS_INTEGRATION_API_KEY kosong).'
+          'Integrasi sertifikasi RUAS belum dikonfigurasi (RUAS_INTEGRATION_API_KEY kosong).',
+          { retryable: true }
+        );
+      }
+      if (simulateUnavailable) {
+        throw new RuasHttpError(
+          503,
+          'Simulasi: Layanan RUAS sedang tidak tersedia. Hasil disimpan di antrean sinkronisasi.',
+          { retryable: true }
         );
       }
 
@@ -734,9 +923,7 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
             user_id: ruasUserId,
             guide_version: resolvedVersion,
             score,
-            // Sesuai kesepakatan integrasi RUAS x LumiSeal (9 Des 2026),
-            // kelulusan ditentukan dari skor >= 75 sedangkan misconceptionCodes menjadi umpan balik.
-            misconceptions: [],
+            misconceptions: misconceptionCodes,
           },
           parse: parseCertificationResult,
         });
@@ -755,34 +942,53 @@ export function createRuasClient(config: RuasClientConfig = {}): RuasClient {
       } catch (error) {
         if (error instanceof RuasUpstreamError) {
           if (error.status === 401 || error.status === 403) {
-            throw new HttpError(
+            throw new RuasHttpError(
               502,
-              'API key integrasi RUAS ditolak atau tidak memiliki scope certifications:write.'
+              'API key integrasi RUAS ditolak atau tidak memiliki scope certifications:write.',
+              { retryable: false }
             );
           }
-          if (error.status === 404 || error.status === 409) {
-            throw new HttpError(
+          if (error.status === 404) {
+            throw new RuasHttpError(
+              404,
+              error.message || 'Akun RUAS (user_id) tidak ditemukan.',
+              { retryable: false }
+            );
+          }
+          if (error.status === 409) {
+            throw new RuasHttpError(
               409,
               error.message ||
-                'Hasil sertifikasi ditolak oleh RUAS (sudah lulus, jeda 24 jam, atau user tidak ditemukan).'
+                'Konflik sertifikasi di RUAS (session sama dengan hasil berbeda, sudah lulus, atau jeda 24 jam).',
+              { retryable: false, conflict: true }
             );
           }
           if (error.status === 422) {
-            throw new HttpError(
+            throw new RuasHttpError(
               400,
-              error.message || 'Data sertifikasi tidak valid menurut RUAS.'
+              error.message || 'Data sertifikasi tidak valid menurut RUAS.',
+              { retryable: false }
             );
           }
           if (error.status === 429) {
+            const retryAfterSeconds = parseRetryAfterSeconds(
+              error.retryAfter,
+              now()
+            );
             throw new RuasHttpError(
               429,
               error.message || 'Kuota atau batas permintaan RUAS tercapai.',
-              error.retryAfter
+              {
+                retryAfter: error.retryAfter,
+                retryAfterSeconds,
+                retryable: true,
+              }
             );
           }
-          throw new HttpError(
+          throw new RuasHttpError(
             503,
-            error.message || 'Layanan RUAS sedang tidak tersedia. Coba lagi nanti.'
+            error.message || 'Layanan RUAS sedang tidak tersedia. Coba lagi nanti.',
+            { retryable: true }
           );
         }
         throw error;

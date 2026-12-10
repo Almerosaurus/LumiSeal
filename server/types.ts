@@ -41,6 +41,107 @@ export interface Assessment {
 export type RuasIncidentType = 'flood' | 'traffic' | 'obstacle';
 export type RuasSeverity = 'low' | 'medium' | 'high';
 export type RuasCertificationTier = 'baru' | 'tersertifikasi' | 'terpercaya';
+export type RuasCertificationPendingStatus = 'pending_sync' | 'conflict';
+
+export type TrainTrackerLevel = 'beginner' | 'intermediate' | 'advanced';
+
+export interface TrainTrackerExerciseGuide {
+  muscles: string;
+  steps: string[];
+  mistakes: string[];
+  easier: string;
+  harder: string;
+}
+
+export interface TrainTrackerExercise {
+  id: string;
+  sport: string;
+  focus: string;
+  name: string;
+  kind: string;
+  equipment: string;
+  locations: string[];
+  level: TrainTrackerLevel;
+  stress: string[];
+  dose: string;
+  cue: string;
+  pattern: string;
+  metric: string;
+  guide: TrainTrackerExerciseGuide;
+}
+
+export interface TrainTrackerExerciseReference {
+  exerciseId: string;
+  name: string;
+  sport: string;
+  focus: string;
+  level: TrainTrackerLevel;
+  locations: string[];
+  muscles: string;
+  keyPoints: string[];
+  commonMistakes: string[];
+  cue: string;
+  easier: string;
+  harder: string;
+  fetchedAt: string;
+  stale: boolean;
+}
+
+export interface TrainTrackerSessionPreset {
+  topic: string;
+  objectives: string;
+  difficulty: Difficulty;
+}
+
+export interface TrainTrackerCatalogResponse {
+  source: 'live' | 'cache';
+  stale: boolean;
+  etag: string | null;
+  fetchedAt: string;
+  expiresAt: string;
+  total: number;
+  sports: string[];
+  exercises: TrainTrackerExercise[];
+  warnings: string[];
+}
+
+export interface TrainTrackerExerciseDetailResponse {
+  source: 'live' | 'cache';
+  stale: boolean;
+  fetchedAt: string;
+  exercise: TrainTrackerExercise;
+  reference: TrainTrackerExerciseReference;
+  sessionPreset: TrainTrackerSessionPreset;
+  warnings: string[];
+}
+
+export type TrainTrackerOutdoorSafetyLevel =
+  | 'aman'
+  | 'waspada'
+  | 'disarankan_indoor'
+  | 'tidak_diketahui';
+
+export interface TrainTrackerOutdoorAdviceResponse {
+  exerciseId: string;
+  exerciseName: string;
+  isOutdoor: boolean;
+  area: {
+    lat: number;
+    lon: number;
+    radius: number;
+  };
+  safetyLevel: TrainTrackerOutdoorSafetyLevel;
+  basedOn: 'weather+road-risk' | 'weather-only' | 'unavailable';
+  summary: string;
+  reasons: string[];
+  bestTimeSuggestion: string;
+  weather: RuasWeatherSummary | null;
+  roadRisk: RuasRoadRiskSummary | null;
+  indoorAlternatives: TrainTrackerExercise[];
+  warnings: string[];
+  fetchedAt: string;
+  stale: boolean;
+}
 
 export interface RuasCertificationRecord {
   sessionId: string;
@@ -52,6 +153,25 @@ export interface RuasCertificationRecord {
   completedAt: string;
   submittedAt: string;
   misconceptionCodes: string[];
+}
+
+export interface RuasCertificationPendingRecord {
+  sessionId: string;
+  ruasUserId: string;
+  guideVersion: string;
+  score: number;
+  misconceptionCodes: string[];
+  status: RuasCertificationPendingStatus;
+  attempts: number;
+  lastError: string;
+  retryAfterAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredRuasCertificationOutboxItem
+  extends RuasCertificationPendingRecord {
+  userId: string;
 }
 
 export interface RuasDeveloperUsage {
@@ -139,6 +259,7 @@ export interface RuasStudyCasesResponse {
   fetchedAt: string;
   riskApiAvailable: boolean;
   warnings: string[];
+  guide?: RuasGuideInfo;
   weather: RuasWeatherSummary | null;
   roadRisk: RuasRoadRiskSummary | null;
   incidents: RuasIncidentSummary[];
@@ -169,7 +290,9 @@ export interface LearningSession {
   updatedAt?: string;
   completedAt?: string;
   assessment?: Assessment;
+  trainTrackerReference?: TrainTrackerExerciseReference;
   ruasCertification?: RuasCertificationRecord;
+  ruasCertificationPending?: RuasCertificationPendingRecord;
 }
 
 export interface AuthUser {
@@ -178,6 +301,7 @@ export interface AuthUser {
   name: string;
   role: string;
   bio: string;
+  ruasUserId?: string | null;
 }
 
 export interface Tokens {
@@ -307,4 +431,5 @@ export interface Database {
   sessions: StoredSession[];
   apiKeys: ApiKeyRecord[];
   partnerSessions: PartnerSessionRecord[];
+  ruasCertificationOutbox: StoredRuasCertificationOutboxItem[];
 }

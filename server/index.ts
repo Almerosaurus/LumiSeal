@@ -28,15 +28,27 @@ import {
   RUAS_CERTIFICATION_KEY_CONCEPTS,
   RuasHttpError,
   type RuasClientConfig,
+  type RuasOutdoorConditions,
 } from './ruasClient.ts';
+import {
+  createTrainTrackerClient,
+  findIndoorAlternatives,
+  TrainTrackerHttpError,
+  type TrainTrackerClientConfig,
+} from './trainTrackerClient.ts';
 import { JsonStore } from './store.ts';
 import type {
   ApiKeyRecord,
   AuthUser,
   ChatMessage,
+  LearningSession,
   PartnerSessionRecord,
   PartnerSessionStatus,
+  RuasCertificationPendingRecord,
+  StoredRuasCertificationOutboxItem,
   Tokens,
+  TrainTrackerOutdoorAdviceResponse,
+  TrainTrackerOutdoorSafetyLevel,
   WebhookDeliveryResult,
 } from './types.ts';
 import {
@@ -54,8 +66,10 @@ import {
   validateProfilePatch,
   validateRuasCertificationInput,
   validateRuasCoordinates,
+  validateRuasRetryInput,
   validateSessionContext,
   validateToken,
+  validateTrainTrackerExerciseId,
 } from './validation.ts';
 
 const parsedPort = Number(process.env.PORT?.trim() || 80);
@@ -74,6 +88,8 @@ export interface ServerOptions {
   webhookFetch?: typeof fetch;
   ruasFetch?: typeof fetch;
   ruasConfig?: Partial<RuasClientConfig>;
+  trainTrackerFetch?: typeof fetch;
+  trainTrackerConfig?: Partial<TrainTrackerClientConfig>;
   now?: () => number;
 }
 
@@ -161,6 +177,11 @@ export function createServer(options: ServerOptions = {}): http.Server {
   const ruasClient = createRuasClient({
     ...options.ruasConfig,
     fetchImpl: options.ruasFetch ?? fetch,
+    now,
+  });
+  const trainTrackerClient = createTrainTrackerClient({
+    ...options.trainTrackerConfig,
+    fetchImpl: options.trainTrackerFetch ?? fetch,
     now,
   });
   const publicUrl = (
@@ -414,7 +435,14 @@ export function createServer(options: ServerOptions = {}): http.Server {
         const profile = await store.mutate((data) => {
           const storedUser = data.users.find((candidate) => candidate.id === user.id);
           if (!storedUser) throw new HttpError(401, 'Unauthorized.');
-          Object.assign(storedUser, patch);
+          if (patch.name !== undefined) storedUser.name = patch.name;
+          if (patch.role !== undefined) storedUser.role = patch.role;
+          if (patch.bio !== undefined) storedUser.bio = patch.bio;
+          if (patch.ruasUserId === null) {
+            delete storedUser.ruasUserId;
+          } else if (patch.ruasUserId !== undefined) {
+            storedUser.ruasUserId = patch.ruasUserId;
+          }
           return publicUser(storedUser);
         });
         sendJson(res, 200, { profile });
@@ -469,11 +497,16 @@ export function createServer(options: ServerOptions = {}): http.Server {
           if (index >= 0 && data.sessions[index].userId !== user.id) {
             throw new HttpError(404, 'Session not found.');
           }
-          const existingCertification =
-            index >= 0 ? data.sessions[index].session.ruasCertification : undefined;
-          const nextSession = existingCertification
-            ? { ...session, ruasCertification: existingCertification }
-            : session;
+          const existingRecord = index >= 0 ? data.sessions[index].session : undefined;
+          const nextSession: LearningSession = {
+            ...session,
+            ...(existingRecord?.ruasCertification
+              ? { ruasCertification: existingRecord.ruasCertification }
+              : {}),
+            ...(existingRecord?.ruasCertificationPending
+              ? { ruasCertificationPending: existingRecord.ruasCertificationPending }
+              : {}),
+          };
           const record = { userId: user.id, session: nextSession };
           if (index >= 0) data.sessions[index] = record;
           else data.sessions.push(record);
@@ -889,6 +922,62 @@ export function createServer(options: ServerOptions = {}): http.Server {
         return;
       }
 
+      if (method === 'GET' && path === '/integrations/traintracker/exercises') {
+        await authenticatedUser(req);
+        const url = new URL(req.url ?? '/', 'http://localhost');
+        const refreshParam = url.searchParams.get('refresh')?.trim().toLowerCase();
+        const catalog = await trainTrackerClient.getCatalog({
+          sport: url.searchParams.get('sport') ?? undefined,
+          q: url.searchParams.get('q') ?? undefined,
+          level: url.searchParams.get('level') ?? undefined,
+          location: url.searchParams.get('location') ?? undefined,
+          forceRefresh: refreshParam === '1' || refreshParam === 'true',
+        });
+        sendJson(res, 200, catalog);
+        return;
+      }
+
+      if (method === 'GET' && path === '/integrations/traintracker/outdoor-advice') {
+        await authenticatedUser(req);
+        const url = new URL(req.url ?? '/', 'http://localhost');
+        const rawExerciseId = url.searchParams.get('exerciseId') ?? '';
+        const exerciseId = validateTrainTrackerExerciseId(rawExerciseId);
+        if (!url.searchParams.has('radius')) {
+          url.searchParams.set('radius', '2000');
+        }
+        const coords = validateRuasCoordinates(url.searchParams);
+
+        const [detail, catalog, conditions] = await Promise.all([
+          trainTrackerClient.getExerciseById(exerciseId),
+          trainTrackerClient.getCatalog(),
+          ruasClient.getOutdoorConditions(coords),
+        ]);
+
+        const advice = buildOutdoorAdviceResponse(
+          detail.exercise,
+          catalog.exercises,
+          conditions
+        );
+        sendJson(res, 200, advice);
+        return;
+      }
+
+      const ttExerciseMatch =
+        /^\/integrations\/traintracker\/exercises\/([^/]+)$/.exec(path);
+      if (ttExerciseMatch && method === 'GET') {
+        await authenticatedUser(req);
+        let rawId: string;
+        try {
+          rawId = decodeURIComponent(ttExerciseMatch[1]);
+        } catch {
+          throw new HttpError(400, 'ID latihan TrainTracker tidak valid.');
+        }
+        const exerciseId = validateTrainTrackerExerciseId(rawId);
+        const detail = await trainTrackerClient.getExerciseById(exerciseId);
+        sendJson(res, 200, detail);
+        return;
+      }
+
       if (method === 'GET' && path === '/integrations/ruas/status') {
         await authenticatedUser(req);
         const status = await ruasClient.getStatus();
@@ -908,14 +997,18 @@ export function createServer(options: ServerOptions = {}): http.Server {
       if (method === 'POST' && path === '/integrations/ruas/certifications') {
         const user = await authenticatedUser(req);
         const input = validateRuasCertificationInput(await readJsonBody(req));
-        const session = await store.read((data) => {
+        const { session, existingPending } = await store.read((data) => {
           const record = data.sessions.find(
             (candidate) =>
               candidate.session.id === input.sessionId &&
               candidate.userId === user.id
           );
           if (!record) throw new HttpError(404, 'Session not found.');
-          return record.session;
+          const outboxItem = data.ruasCertificationOutbox.find(
+            (item) =>
+              item.userId === user.id && item.sessionId === input.sessionId
+          );
+          return { session: record.session, existingPending: outboxItem };
         });
 
         if (session.status !== 'completed' || !session.assessment) {
@@ -925,38 +1018,171 @@ export function createServer(options: ServerOptions = {}): http.Server {
           );
         }
 
+        if (session.ruasCertification) {
+          if (session.ruasCertification.ruasUserId === input.ruasUserId) {
+            sendJson(res, 200, {
+              status: 'synced',
+              certification: session.ruasCertification,
+              session,
+            });
+            return;
+          }
+          throw new HttpError(
+            409,
+            'Sesi ini sudah tersertifikasi untuk akun RUAS yang berbeda.'
+          );
+        }
+
+        const currentMs = now();
+        if (
+          existingPending?.status === 'pending_sync' &&
+          existingPending.retryAfterAt &&
+          Date.parse(existingPending.retryAfterAt) > currentMs
+        ) {
+          const waitSeconds = Math.max(
+            1,
+            Math.ceil((Date.parse(existingPending.retryAfterAt) - currentMs) / 1000)
+          );
+          res.setHeader('Retry-After', String(waitSeconds));
+          throw new HttpError(
+            429,
+            `Batas permintaan RUAS masih berlaku. Coba lagi setelah ${waitSeconds} detik.`
+          );
+        }
+
+        let resolvedGuideVersion = input.guideVersion?.trim();
+        if (!resolvedGuideVersion) {
+          const guideInfo = await ruasClient.getGuideInfo();
+          resolvedGuideVersion =
+            guideInfo.configured && guideInfo.version ? guideInfo.version : '1.0';
+        }
+
         const misconceptionCodes = computeMisconceptionCodes(
           RUAS_CERTIFICATION_KEY_CONCEPTS,
           session.messages,
           session.assessment
         );
-        const certification = await ruasClient.submitCertification({
-          sessionId: session.id,
+
+        const outcome = await submitOrQueueRuasCertification({
+          userId: user.id,
+          session,
           ruasUserId: input.ruasUserId,
-          guideVersion: input.guideVersion,
-          score: session.assessment.overall,
+          guideVersion: resolvedGuideVersion,
           misconceptionCodes,
         });
 
-        const updatedSession = await store.mutate((data) => {
-          const record = data.sessions.find(
-            (candidate) =>
-              candidate.session.id === session.id &&
-              candidate.userId === user.id
-          );
-          if (!record) throw new HttpError(404, 'Session not found.');
-          record.session.ruasCertification = certification;
-          record.session.updatedAt = new Date(now()).toISOString();
-          return record.session;
-        });
+        if (outcome.status === 'synced') {
+          sendJson(res, 200, {
+            status: 'synced',
+            certification: outcome.certification,
+            session: outcome.session,
+          });
+          return;
+        }
 
-        sendJson(res, 200, { certification, session: updatedSession });
+        if (outcome.retryAfterSeconds !== undefined) {
+          res.setHeader('Retry-After', String(outcome.retryAfterSeconds));
+        }
+        sendJson(res, 202, {
+          status: 'pending_sync',
+          pending: outcome.pending,
+          session: outcome.session,
+          ...(outcome.retryAfterSeconds === undefined
+            ? {}
+            : { retryAfterSeconds: outcome.retryAfterSeconds }),
+        });
+        return;
+      }
+
+      if (method === 'POST' && path === '/integrations/ruas/certifications/retry') {
+        const user = await authenticatedUser(req);
+        const rawBody =
+          req.headers['content-type']?.includes('application/json')
+            ? await readJsonBody(req)
+            : {};
+        const { sessionId } = validateRuasRetryInput(rawBody);
+        const currentMs = now();
+
+        const candidates = await store.read((data) =>
+          data.ruasCertificationOutbox.filter((item) => {
+            if (item.userId !== user.id) return false;
+            if (item.status !== 'pending_sync') return false;
+            if (sessionId && item.sessionId !== sessionId) return false;
+            return true;
+          })
+        );
+
+        let processed = 0;
+        let synced = 0;
+        let pending = 0;
+        let conflicts = 0;
+        const updatedSessions: LearningSession[] = [];
+
+        for (const item of candidates) {
+          if (item.retryAfterAt && Date.parse(item.retryAfterAt) > currentMs) {
+            pending += 1;
+            continue;
+          }
+
+          const session = await store.read((data) => {
+            const found = data.sessions.find(
+              (record) =>
+                record.userId === user.id &&
+                record.session.id === item.sessionId
+            );
+            return found?.session;
+          });
+
+          if (!session || session.status !== 'completed' || !session.assessment) {
+            continue;
+          }
+
+          processed += 1;
+          try {
+            const outcome = await submitOrQueueRuasCertification({
+              userId: user.id,
+              session,
+              ruasUserId: item.ruasUserId,
+              guideVersion: item.guideVersion,
+              misconceptionCodes: item.misconceptionCodes,
+            });
+            updatedSessions.push(outcome.session);
+            if (outcome.status === 'synced') synced += 1;
+            else pending += 1;
+          } catch (err) {
+            if (err instanceof RuasHttpError && err.status === 409) {
+              conflicts += 1;
+              const latestSession = await store.read((data) =>
+                data.sessions.find(
+                  (record) =>
+                    record.userId === user.id &&
+                    record.session.id === item.sessionId
+                )?.session
+              );
+              if (latestSession) updatedSessions.push(latestSession);
+            } else {
+              pending += 1;
+            }
+          }
+        }
+
+        sendJson(res, 200, {
+          processed,
+          synced,
+          pending,
+          conflicts,
+          sessions: updatedSessions,
+        });
         return;
       }
 
       sendJson(res, 404, { error: 'Endpoint tidak ditemukan.' });
     } catch (error) {
-      if (error instanceof RuasHttpError && error.retryAfter) {
+      if (
+        (error instanceof RuasHttpError ||
+          error instanceof TrainTrackerHttpError) &&
+        error.retryAfter
+      ) {
         res.setHeader('Retry-After', error.retryAfter);
       }
       if (error instanceof HttpError) {
@@ -967,6 +1193,267 @@ export function createServer(options: ServerOptions = {}): http.Server {
       if (!res.headersSent) sendJson(res, 500, { error: 'Internal server error.' });
       else res.destroy();
     }
+  }
+
+  async function submitOrQueueRuasCertification(params: {
+    userId: string;
+    session: LearningSession;
+    ruasUserId: string;
+    guideVersion: string;
+    misconceptionCodes: string[];
+  }): Promise<
+    | {
+        status: 'synced';
+        certification: NonNullable<LearningSession['ruasCertification']>;
+        session: LearningSession;
+      }
+    | {
+        status: 'pending_sync';
+        pending: RuasCertificationPendingRecord;
+        session: LearningSession;
+        retryAfterSeconds?: number;
+      }
+  > {
+    const score = params.session.assessment?.overall ?? 0;
+    try {
+      const certification = await ruasClient.submitCertification({
+        sessionId: params.session.id,
+        ruasUserId: params.ruasUserId,
+        guideVersion: params.guideVersion,
+        score,
+        misconceptionCodes: params.misconceptionCodes,
+      });
+
+      const updatedSession = await store.mutate((data) => {
+        const record = data.sessions.find(
+          (candidate) =>
+            candidate.session.id === params.session.id &&
+            candidate.userId === params.userId
+        );
+        if (!record) throw new HttpError(404, 'Session not found.');
+        record.session.ruasCertification = certification;
+        delete record.session.ruasCertificationPending;
+        record.session.updatedAt = new Date(now()).toISOString();
+        data.ruasCertificationOutbox = data.ruasCertificationOutbox.filter(
+          (item) =>
+            !(
+              item.userId === params.userId &&
+              item.sessionId === params.session.id
+            )
+        );
+        return record.session;
+      });
+
+      return {
+        status: 'synced',
+        certification,
+        session: updatedSession,
+      };
+    } catch (error) {
+      if (error instanceof RuasHttpError && error.retryable) {
+        const currentMs = now();
+        const timestamp = new Date(currentMs).toISOString();
+        const retryAfterAt =
+          error.retryAfterSeconds !== undefined
+            ? new Date(currentMs + error.retryAfterSeconds * 1000).toISOString()
+            : undefined;
+
+        const { pending, updatedSession } = await store.mutate((data) => {
+          const record = data.sessions.find(
+            (candidate) =>
+              candidate.session.id === params.session.id &&
+              candidate.userId === params.userId
+          );
+          if (!record) throw new HttpError(404, 'Session not found.');
+
+          const existingIdx = data.ruasCertificationOutbox.findIndex(
+            (item) =>
+              item.userId === params.userId &&
+              item.sessionId === params.session.id
+          );
+          const existing =
+            existingIdx >= 0 ? data.ruasCertificationOutbox[existingIdx] : undefined;
+
+          const pendingRecord: RuasCertificationPendingRecord = {
+            sessionId: params.session.id,
+            ruasUserId: params.ruasUserId,
+            guideVersion: params.guideVersion,
+            score,
+            misconceptionCodes: params.misconceptionCodes,
+            status: 'pending_sync',
+            attempts: (existing?.attempts ?? 0) + 1,
+            lastError: error.message,
+            ...(retryAfterAt ? { retryAfterAt } : {}),
+            createdAt: existing?.createdAt ?? timestamp,
+            updatedAt: timestamp,
+          };
+
+          const storedItem: StoredRuasCertificationOutboxItem = {
+            ...pendingRecord,
+            userId: params.userId,
+          };
+
+          if (existingIdx >= 0) {
+            data.ruasCertificationOutbox[existingIdx] = storedItem;
+          } else {
+            data.ruasCertificationOutbox.push(storedItem);
+          }
+
+          record.session.ruasCertificationPending = pendingRecord;
+          record.session.updatedAt = timestamp;
+          return { pending: pendingRecord, updatedSession: record.session };
+        });
+
+        return {
+          status: 'pending_sync',
+          pending,
+          session: updatedSession,
+          retryAfterSeconds: error.retryAfterSeconds,
+        };
+      }
+
+      if (error instanceof RuasHttpError && error.conflict) {
+        const timestamp = new Date(now()).toISOString();
+        await store.mutate((data) => {
+          const existingIdx = data.ruasCertificationOutbox.findIndex(
+            (item) =>
+              item.userId === params.userId &&
+              item.sessionId === params.session.id
+          );
+          const record = data.sessions.find(
+            (candidate) =>
+              candidate.session.id === params.session.id &&
+              candidate.userId === params.userId
+          );
+          const prev =
+            existingIdx >= 0
+              ? data.ruasCertificationOutbox[existingIdx]
+              : record?.session.ruasCertificationPending;
+          const conflictRecord: RuasCertificationPendingRecord = {
+            sessionId: params.session.id,
+            ruasUserId: params.ruasUserId,
+            guideVersion: params.guideVersion,
+            score,
+            misconceptionCodes: params.misconceptionCodes,
+            status: 'conflict',
+            attempts: (prev?.attempts ?? 0) + 1,
+            lastError: error.message,
+            createdAt: prev?.createdAt ?? timestamp,
+            updatedAt: timestamp,
+          };
+          if (existingIdx >= 0) {
+            data.ruasCertificationOutbox[existingIdx] = {
+              ...conflictRecord,
+              userId: params.userId,
+            };
+          }
+          if (record) {
+            record.session.ruasCertificationPending = conflictRecord;
+            record.session.updatedAt = timestamp;
+          }
+        });
+      }
+
+      throw error;
+    }
+  }
+
+  function buildOutdoorAdviceResponse(
+    exercise: Awaited<ReturnType<typeof trainTrackerClient.getExerciseById>>['exercise'],
+    catalog: Awaited<ReturnType<typeof trainTrackerClient.getCatalog>>['exercises'],
+    conditions: RuasOutdoorConditions
+  ): TrainTrackerOutdoorAdviceResponse {
+    const isOutdoor =
+      exercise.sport === 'running' || exercise.locations.includes('outdoor');
+    const { weather, roadRisk } = conditions;
+    const reasons: string[] = [];
+
+    const basedOn: TrainTrackerOutdoorAdviceResponse['basedOn'] = roadRisk
+      ? 'weather+road-risk'
+      : weather
+        ? 'weather-only'
+        : 'unavailable';
+
+    let safetyLevel: TrainTrackerOutdoorSafetyLevel = 'aman';
+    let summary = 'Kondisi cuaca mendukung latihan di luar ruangan.';
+    let bestTimeSuggestion =
+      'Pagi (06.00–08.00) atau sore (16.30–18.00) saat suhu lebih sejuk.';
+
+    if (!weather && !roadRisk) {
+      safetyLevel = 'tidak_diketahui';
+      summary =
+        'Data cuaca dan risiko jalan RUAS sedang tidak tersedia. Pertimbangkan kondisi sekitar atau alternatif latihan indoor.';
+      bestTimeSuggestion =
+        'Periksa kondisi cuaca lokal terlebih dahulu sebelum berolahraga di luar ruangan.';
+    } else {
+      const rainMm = weather?.precipitationMm ?? 0;
+      const rainProb = weather?.precipitationProbability ?? 0;
+      const windKmh = weather?.windSpeedKmh ?? 0;
+      const tempC = weather?.temperatureC ?? 25;
+
+      if (weather) {
+        if (rainMm > 0) reasons.push(`Curah hujan ${rainMm} mm`);
+        if (rainProb >= 40) reasons.push(`Peluang hujan ${rainProb}%`);
+        if (windKmh >= 25) reasons.push(`Kecepatan angin ${windKmh} km/jam`);
+        if (tempC >= 33) reasons.push(`Suhu panas ${tempC}°C`);
+      }
+      if (roadRisk) {
+        reasons.push(
+          `Risiko jalan RUAS: ${roadRisk.riskLevel} (skor ${roadRisk.riskScore.toFixed(1)})`
+        );
+        for (const r of roadRisk.reasons.slice(0, 2)) {
+          reasons.push(r);
+        }
+      }
+
+      if (
+        roadRisk?.riskLevel === 'Tinggi' ||
+        rainMm >= 5 ||
+        rainProb >= 70 ||
+        windKmh >= 35
+      ) {
+        safetyLevel = 'disarankan_indoor';
+        summary =
+          'Kondisi luar ruangan berisiko tinggi (hujan/risiko jalan). Disarankan beralih ke alternatif indoor dari TrainTracker.';
+        bestTimeSuggestion =
+          'Tunda latihan outdoor hingga hujan mereda atau lakukan alternatif indoor hari ini.';
+      } else if (
+        roadRisk?.riskLevel === 'Sedang' ||
+        rainMm > 0 ||
+        rainProb >= 40 ||
+        tempC >= 33
+      ) {
+        safetyLevel = 'waspada';
+        summary =
+          'Kondisi luar ruangan memerlukan kewaspadaan ekstra. Pilih rute aman atau pertimbangkan alternatif indoor.';
+        bestTimeSuggestion =
+          tempC >= 33
+            ? 'Pindahkan sesi ke pagi hari sebelum pukul 08.00 atau sore setelah pukul 17.00.'
+            : 'Pilih jendela waktu kering atau sesi singkat di area dengan penerangan baik.';
+      } else if (reasons.length === 0 && weather) {
+        reasons.push(
+          `Cuaca cerah/berawan (${weather.temperatureC ?? '-'}°C, hujan ${rainMm} mm)`
+        );
+      }
+    }
+
+    return {
+      exerciseId: exercise.id,
+      exerciseName: exercise.name,
+      isOutdoor,
+      area: conditions.area,
+      safetyLevel,
+      basedOn,
+      summary,
+      reasons,
+      bestTimeSuggestion,
+      weather,
+      roadRisk,
+      indoorAlternatives: findIndoorAlternatives(exercise, catalog, 3),
+      warnings: conditions.warnings,
+      fetchedAt: conditions.fetchedAt,
+      stale: conditions.stale,
+    };
   }
 
   return http.createServer((req, res) => {

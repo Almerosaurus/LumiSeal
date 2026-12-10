@@ -4,6 +4,8 @@ import type {
   LearningSession,
   ReplyType,
   SessionDocument,
+  TrainTrackerExerciseReference,
+  TrainTrackerLevel,
 } from './types.ts';
 
 export class HttpError extends Error {
@@ -83,15 +85,35 @@ export function validateProfilePatch(value: unknown): {
   name?: string;
   role?: string;
   bio?: string;
+  ruasUserId?: string | null;
 } {
   const body = asRecord(value);
-  const patch: { name?: string; role?: string; bio?: string } = {};
+  const patch: {
+    name?: string;
+    role?: string;
+    bio?: string;
+    ruasUserId?: string | null;
+  } = {};
   if (body.name !== undefined) patch.name = validateName(body.name);
   if (body.role !== undefined) {
     patch.role = stringField(body.role, 100, true).trim();
   }
   if (body.bio !== undefined) {
     patch.bio = stringField(body.bio, 2000, true).trim();
+  }
+  if (body.ruasUserId !== undefined) {
+    if (body.ruasUserId === null) {
+      patch.ruasUserId = null;
+    } else {
+      const trimmed = stringField(body.ruasUserId, 64, true).trim();
+      if (!trimmed) {
+        patch.ruasUserId = null;
+      } else if (!UUID_V4_PATTERN.test(trimmed)) {
+        throw new HttpError(400, 'ruasUserId harus berupa UUIDv4 yang valid.');
+      } else {
+        patch.ruasUserId = trimmed;
+      }
+    }
   }
   return patch;
 }
@@ -168,6 +190,37 @@ function validateDocument(value: unknown): SessionDocument {
   };
 }
 
+function validateTrainTrackerReference(
+  value: unknown
+): TrainTrackerExerciseReference {
+  const ref = asRecord(value);
+  const level = ref.level;
+  if (
+    level !== 'beginner' &&
+    level !== 'intermediate' &&
+    level !== 'advanced'
+  ) {
+    invalid();
+  }
+  if (!Array.isArray(ref.locations) || ref.locations.length > 20) invalid();
+  return {
+    exerciseId: stringField(ref.exerciseId, 128).trim(),
+    name: stringField(ref.name, 200).trim(),
+    sport: stringField(ref.sport, 64).trim(),
+    focus: stringField(ref.focus, 64, true).trim(),
+    level: level as TrainTrackerLevel,
+    locations: ref.locations.map((item) => stringField(item, 64).trim()),
+    muscles: stringField(ref.muscles, 500, true).trim(),
+    keyPoints: validateStringArray(ref.keyPoints),
+    commonMistakes: validateStringArray(ref.commonMistakes),
+    cue: stringField(ref.cue, 1000, true).trim(),
+    easier: stringField(ref.easier, 500, true).trim(),
+    harder: stringField(ref.harder, 500, true).trim(),
+    fetchedAt: dateField(ref.fetchedAt),
+    stale: Boolean(ref.stale),
+  };
+}
+
 export function validateLearningSession(value: unknown): LearningSession {
   const session = asRecord(value);
   if (!DIFFICULTIES.includes(session.difficulty as string)) invalid();
@@ -197,6 +250,14 @@ export function validateLearningSession(value: unknown): LearningSession {
     ...(session.assessment === undefined
       ? {}
       : { assessment: validateAssessment(session.assessment) }),
+    ...(session.trainTrackerReference === undefined ||
+    session.trainTrackerReference === null
+      ? {}
+      : {
+          trainTrackerReference: validateTrainTrackerReference(
+            session.trainTrackerReference
+          ),
+        }),
   };
 }
 
@@ -414,4 +475,23 @@ export function validateRuasCertificationInput(value: unknown): {
     ruasUserId,
     ...(guideVersion ? { guideVersion } : {}),
   };
+}
+
+/** Validates optional payload for retrying pending RUAS certifications. */
+export function validateRuasRetryInput(value: unknown): { sessionId?: string } {
+  const body = asRecord(value);
+  if (body.sessionId === undefined || body.sessionId === null) {
+    return {};
+  }
+  const sessionId = stringField(body.sessionId, 128).trim();
+  return sessionId ? { sessionId } : {};
+}
+
+/** Validates a TrainTracker exercise identifier. */
+export function validateTrainTrackerExerciseId(raw: string): string {
+  const trimmed = raw.trim();
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(trimmed)) {
+    throw new HttpError(400, 'ID latihan TrainTracker tidak valid.');
+  }
+  return trimmed;
 }

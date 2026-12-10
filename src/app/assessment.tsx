@@ -11,6 +11,7 @@ import {
   ScreenContainer,
   SectionHeader,
 } from '@/components/ui';
+import { ApiError, shouldUseLocalFallback } from '@/services/apiClient';
 import { RuasService } from '@/services/ruasService';
 import { useLearningStore } from '@/store/useLearningStore';
 import { colors, layout, radius, spacing, typography } from '@/theme';
@@ -40,17 +41,34 @@ export default function AssessmentScreen() {
   const session = useLearningStore((state) =>
     state.sessions.find((s) => s.id === sessionId)
   );
+  const profileRuasUserId = useLearningStore(
+    (state) => state.profile.ruasUserId ?? ''
+  );
+  const updateProfile = useLearningStore((state) => state.updateProfile);
   const setSessionRuasCertification = useLearningStore(
     (state) => state.setSessionRuasCertification
   );
+  const setSessionRuasCertificationPending = useLearningStore(
+    (state) => state.setSessionRuasCertificationPending
+  );
+  const queueLocalRuasSubmission = useLearningStore(
+    (state) => state.queueLocalRuasSubmission
+  );
+  const retryPendingRuasCertifications = useLearningStore(
+    (state) => state.retryPendingRuasCertifications
+  );
 
   const isRuasTopic = Boolean(
-    session?.topic.toLowerCase().includes('ruas') || session?.ruasCertification
+    session?.topic.toLowerCase().includes('ruas') ||
+      session?.ruasCertification ||
+      session?.ruasCertificationPending
   );
   const [showRuasPanel, setShowRuasPanel] = useState(isRuasTopic);
-  const [ruasUserId, setRuasUserId] = useState('');
+  const [ruasUserIdDraft, setRuasUserIdDraft] = useState<string | null>(null);
+  const ruasUserId = ruasUserIdDraft ?? profileRuasUserId;
   const [guideVersion, setGuideVersion] = useState('');
   const [ruasSubmitting, setRuasSubmitting] = useState(false);
+  const [ruasRetrying, setRuasRetrying] = useState(false);
   const [ruasError, setRuasError] = useState<string | null>(null);
 
   if (!session || !session.assessment) {
@@ -70,6 +88,8 @@ export default function AssessmentScreen() {
 
   const { assessment } = session;
   const certification = session.ruasCertification;
+  const pendingCertification = session.ruasCertificationPending;
+  const trainTrackerRef = session.trainTrackerReference;
 
   const handleSubmitRuasCertification = async () => {
     const trimmedUserId = ruasUserId.trim();
@@ -80,21 +100,63 @@ export default function AssessmentScreen() {
 
     setRuasSubmitting(true);
     setRuasError(null);
+    const trimmedVersion = guideVersion.trim();
+
     try {
+      if (profileRuasUserId !== trimmedUserId) {
+        void updateProfile({ ruasUserId: trimmedUserId }).catch(() => undefined);
+      }
       const response = await RuasService.submitCertification({
         sessionId: session.id,
         ruasUserId: trimmedUserId,
-        ...(guideVersion.trim() ? { guideVersion: guideVersion.trim() } : {}),
+        ...(trimmedVersion ? { guideVersion: trimmedVersion } : {}),
       });
-      setSessionRuasCertification(session.id, response.certification);
+      if (response.status === 'synced') {
+        setSessionRuasCertification(session.id, response.certification);
+      } else {
+        setSessionRuasCertificationPending(session.id, response.pending);
+      }
+    } catch (error) {
+      if (shouldUseLocalFallback(error)) {
+        queueLocalRuasSubmission(
+          {
+            sessionId: session.id,
+            ruasUserId: trimmedUserId,
+            ...(trimmedVersion ? { guideVersion: trimmedVersion } : {}),
+          },
+          error instanceof Error && error.message
+            ? error.message
+            : 'Server tidak terjangkau; menunggu sinkronisasi ke RUAS.'
+        );
+      } else if (error instanceof ApiError && error.status === 429 && error.retryAfterSeconds) {
+        setRuasError(
+          `${error.message} Tunggu sekitar ${error.retryAfterSeconds} detik sebelum mengirim ulang.`
+        );
+      } else {
+        setRuasError(
+          error instanceof Error && error.message
+            ? error.message
+            : 'Gagal mengirim hasil sertifikasi ke RUAS.'
+        );
+      }
+    } finally {
+      setRuasSubmitting(false);
+    }
+  };
+
+  const handleRetryPendingCertification = async () => {
+    setRuasRetrying(true);
+    setRuasError(null);
+    try {
+      await retryPendingRuasCertifications(session.id);
     } catch (error) {
       setRuasError(
         error instanceof Error && error.message
           ? error.message
-          : 'Gagal mengirim hasil sertifikasi ke RUAS.'
+          : 'Gagal mengirim ulang sertifikasi ke RUAS.'
       );
     } finally {
-      setRuasSubmitting(false);
+      setRuasRetrying(false);
     }
   };
 
@@ -180,6 +242,70 @@ export default function AssessmentScreen() {
         ))}
       </AppCard>
 
+      {trainTrackerRef ? (
+        <AppCard style={styles.listCard}>
+          <SectionHeader
+            title="Referensi Teknik TrainTracker"
+            subtitle={`${trainTrackerRef.name} • ${trainTrackerRef.sport} (${trainTrackerRef.level})`}
+          />
+          {trainTrackerRef.stale ? (
+            <View style={styles.pendingBadge}>
+              <Text style={styles.pendingTitle}>Data mungkin kedaluwarsa</Text>
+            </View>
+          ) : null}
+          {trainTrackerRef.muscles ? (
+            <Text style={styles.listItem}>
+              Otot utama: {trainTrackerRef.muscles}
+            </Text>
+          ) : null}
+          {trainTrackerRef.cue ? (
+            <View style={styles.cueBox}>
+              <Text style={styles.cueLabel}>Cue Teknik</Text>
+              <Text style={styles.cueText}>{trainTrackerRef.cue}</Text>
+            </View>
+          ) : null}
+          {trainTrackerRef.keyPoints.length > 0 ? (
+            <View style={styles.refSection}>
+              <Text style={styles.refSectionTitle}>
+                Poin Kunci & Langkah Gerakan (keyPoints)
+              </Text>
+              {trainTrackerRef.keyPoints.map((point, idx) => (
+                <Text key={idx} style={styles.listItem}>
+                  {idx + 1}. {point}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+          {trainTrackerRef.commonMistakes.length > 0 ? (
+            <View style={styles.refSection}>
+              <Text style={styles.refSectionTitle}>
+                Kesalahan Umum (commonMistakes)
+              </Text>
+              {trainTrackerRef.commonMistakes.map((mistake, idx) => (
+                <Text key={idx} style={styles.listItem}>
+                  • {mistake}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+          {trainTrackerRef.easier || trainTrackerRef.harder ? (
+            <View style={styles.refSection}>
+              <Text style={styles.refSectionTitle}>Variasi Latihan</Text>
+              {trainTrackerRef.easier ? (
+                <Text style={styles.listItem}>
+                  • Lebih mudah: {trainTrackerRef.easier}
+                </Text>
+              ) : null}
+              {trainTrackerRef.harder ? (
+                <Text style={styles.listItem}>
+                  • Lebih sulit: {trainTrackerRef.harder}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+        </AppCard>
+      ) : null}
+
       {certification ? (
         <AppCard style={styles.listCard}>
           <Text style={styles.cardTitle}>Sertifikasi Pelapor RUAS</Text>
@@ -207,13 +333,63 @@ export default function AssessmentScreen() {
           <Text style={styles.listItem}>
             RUAS User ID: {certification.ruasUserId}
           </Text>
+          {certification.misconceptionCodes.length > 0 ? (
+            <Text style={styles.listItem}>
+              Konsep perlu diperjelas: {certification.misconceptionCodes.join(', ')}
+            </Text>
+          ) : null}
+        </AppCard>
+      ) : pendingCertification?.status === 'pending_sync' ? (
+        <AppCard style={styles.ruasCard}>
+          <Text style={styles.cardTitle}>Sertifikasi Pelapor RUAS</Text>
+          <View style={styles.pendingBadge}>
+            <Text style={styles.pendingTitle}>Menunggu Sinkronisasi</Text>
+            <Text style={styles.pendingText}>
+              Hasil evaluasi (skor {pendingCertification.score}/100) tersimpan
+              di outbox dan belum dikonfirmasi oleh RUAS. Status belum
+              Tersertifikasi sampai RUAS membalas sukses.
+            </Text>
+          </View>
+          <Text style={styles.listItem}>
+            RUAS User ID: {pendingCertification.ruasUserId}
+          </Text>
+          <Text style={styles.listItem}>
+            Percobaan kirim: {pendingCertification.attempts}x
+          </Text>
+          <Text style={styles.listItem}>
+            Keterangan terakhir: {pendingCertification.lastError}
+          </Text>
+          {pendingCertification.retryAfterAt ? (
+            <Text style={styles.listItem}>
+              Batas Retry-After hingga: {pendingCertification.retryAfterAt}
+            </Text>
+          ) : null}
+          {ruasError ? <Text style={styles.errorText}>{ruasError}</Text> : null}
+          <AppButton
+            label="Coba Kirim Ulang ke RUAS"
+            icon="sync"
+            loading={ruasRetrying}
+            disabled={ruasRetrying}
+            onPress={handleRetryPendingCertification}
+          />
+        </AppCard>
+      ) : pendingCertification?.status === 'conflict' ? (
+        <AppCard style={styles.ruasCard}>
+          <Text style={styles.cardTitle}>Sertifikasi Pelapor RUAS</Text>
+          <View style={[styles.positiveBadge, styles.failedBadge]}>
+            <Text style={[styles.positiveText, styles.failedText]}>
+              Sinkronisasi Ditolak RUAS (409 Conflict):{' '}
+              {pendingCertification.lastError}
+            </Text>
+          </View>
         </AppCard>
       ) : showRuasPanel || isRuasTopic ? (
         <AppCard style={styles.ruasCard}>
           <Text style={styles.cardTitle}>Sertifikasi Pelapor RUAS</Text>
           <Text style={styles.listItem}>
             Kirim skor evaluasi sesi ini ({assessment.overall}/100) ke Core RUAS.
-            Syarat lulus RUAS adalah skor minimal 75.
+            Syarat lulus RUAS adalah skor minimal 75 dan tidak ada miskonsepsi
+            pada konsep wajib (`incident_type` & `severity`).
           </Text>
           <TextInput
             mode="outlined"
@@ -221,7 +397,7 @@ export default function AssessmentScreen() {
             placeholder="Contoh: 3fa85f64-5717-4562-b3fc-2c963f66afa6"
             value={ruasUserId}
             onChangeText={(text) => {
-              setRuasUserId(text);
+              setRuasUserIdDraft(text);
               if (ruasError) setRuasError(null);
             }}
             autoCapitalize="none"
@@ -233,7 +409,7 @@ export default function AssessmentScreen() {
           <TextInput
             mode="outlined"
             label="Versi Panduan (Opsional)"
-            placeholder="Otomatis dari RUAS atau 1.0"
+            placeholder="Otomatis dari RUAS (mis. 1.0)"
             value={guideVersion}
             onChangeText={setGuideVersion}
             autoCapitalize="none"
@@ -325,6 +501,43 @@ const styles = StyleSheet.create({
   positiveText: {
     ...typography.body,
     color: colors.onSuccessContainer,
+  },
+  pendingBadge: {
+    backgroundColor: colors.warningContainer,
+    borderRadius: radius.md,
+    padding: spacing.sm,
+    gap: spacing.xs / 2,
+  },
+  pendingTitle: {
+    ...typography.label,
+    color: colors.warning,
+  },
+  pendingText: {
+    ...typography.caption,
+    color: colors.text,
+  },
+  cueBox: {
+    backgroundColor: colors.primaryContainer,
+    borderRadius: radius.md,
+    padding: spacing.sm,
+    gap: spacing.xs / 2,
+    marginTop: spacing.xs,
+  },
+  cueLabel: {
+    ...typography.label,
+    color: colors.onPrimaryContainer,
+  },
+  cueText: {
+    ...typography.body,
+    color: colors.onPrimaryContainer,
+  },
+  refSection: {
+    gap: spacing.xs / 2,
+    marginTop: spacing.xs,
+  },
+  refSectionTitle: {
+    ...typography.label,
+    color: colors.text,
   },
   header: {
     flexDirection: 'row',
