@@ -68,7 +68,7 @@ npx expo-doctor
 npx expo export --platform web
 ```
 
-Pada 7 Desember 2026, mobile memiliki 9 suite/55 test dan backend memiliki 9 test. Lint, TypeScript, Expo Doctor 20/20, dan web export juga lulus. Pengujian mencakup validasi form, selector, store, remote success/fallback, timeout, respons tidak valid, refresh/retry, logout, sinkronisasi offline, isolasi data akun, rotasi/reuse token, kepemilikan sesi, CORS, batas payload, dan persistensi setelah restart.
+Pada 11 Desember 2026, mobile memiliki 11 suite/68 test dan backend memiliki 20 test. Lint, TypeScript, dan web export juga lulus. Pengujian mencakup validasi form, selector, store, remote success/fallback, timeout, respons tidak valid, refresh/retry, logout, sinkronisasi offline, isolasi data akun, rotasi/reuse token, kepemilikan sesi, CORS, batas payload, integrasi TrainTracker/RUAS, dan persistensi setelah restart.
 
 ## Struktur penting
 
@@ -86,7 +86,7 @@ server/
   auth.ts              password hashing dan token lifecycle
   store.ts             penyimpanan JSON atomik dengan antrean mutasi
   validation.ts        validasi payload dan batas input
-  openApiSpec.ts       OpenAPI 0.3.0
+  openApiSpec.ts       OpenAPI 0.6.0
   __tests__/           integrasi API backend
 __tests__/             unit/component test mobile
 test-utils/            fixture dan Jest setup
@@ -136,7 +136,9 @@ Profile `preview` pada `eas.json` menghasilkan APK untuk distribusi internal:
 npx eas-cli@latest build --platform android --profile preview
 ```
 
-Perintah tersebut memerlukan akun Expo/EAS dan kredensial build. Deploy backend v0.3.0 terlebih dahulu agar Login dan sinkronisasi pada APK dapat memakai `EXPO_PUBLIC_API_URL` produksi.
+Perintah tersebut memerlukan akun Expo/EAS dan kredensial build. Deploy backend v0.6.0 terlebih dahulu agar seluruh fitur Login, sinkronisasi, dan integrasi pada APK dapat memakai `EXPO_PUBLIC_API_URL` produksi.
+
+`.easignore` mengecualikan backend, dokumentasi, test, dan tooling pengembangan dari arsip upload EAS tanpa menghapusnya dari repository. File `src/`, `assets/`, `app.json`, `eas.json`, dan konfigurasi aplikasi tetap disertakan.
 
 ## Pekerjaan eksternal yang tersisa
 

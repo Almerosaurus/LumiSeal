@@ -1,19 +1,43 @@
-node_modules
+# Version control and dependencies
 .git
+node_modules
+
+# Generated output and caches
 .expo
-.agents
-.claude
-.vscode
 .tmp
 dist
 coverage
+*.tsbuildinfo
+
+# Agent and editor-only tooling
+.agents
+.claude
+.vscode
+AGENTS.md
+skills-lock.json
+
+# Mobile-only source and assets
 assets
+src
+app.json
+eas.json
+.expo
+
+# Documentation and development utilities
 docs
 scripts
-src
 test-utils
 __tests__
+*.md
+
+# Test files and runtime data
 server/data
 server/.env
 server/__tests__
-*.md
+
+# Local configuration and temporary files
+.env*
+*.log
+.DS_Store
+Thumbs.db
+~$*
