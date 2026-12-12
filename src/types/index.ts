@@ -279,11 +279,66 @@ export interface RuasCertificationRetryResponse {
   sessions: LearningSession[];
 }
 
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export type SubscriptionTier = 'free' | 'pro';
+export type SubscriptionPlanId = 'pro_monthly' | 'pro_yearly';
+export type SubscriptionStatus = 'active' | 'cancelled';
+export type PaymentMethod =
+  | 'qris'
+  | 'ewallet_gopay'
+  | 'ewallet_ovo'
+  | 'ewallet_dana'
+  | 'card';
+
+export type LumiPersonaStyle =
+  | 'curious'
+  | 'socratic'
+  | 'supportive'
+  | 'exam-prep';
+
+export interface UserSubscription {
+  tier: SubscriptionTier;
+  planId: SubscriptionPlanId | null;
+  status: SubscriptionStatus;
+  startedAt: string | null;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  paymentMethod: PaymentMethod | null;
+  lastInvoiceId: string | null;
+}
+
+export interface SubscriptionPlanDefinition {
+  id: SubscriptionPlanId;
+  name: string;
+  tagline: string;
+  interval: 'month' | 'year';
+  durationDays: number;
+  priceIdr: number;
+  monthlyEquivalentIdr: number;
+  savingsPercent: number;
+  badge?: string;
+  features: string[];
+}
+
+export interface SubscriptionInvoice {
+  id: string;
+  planId: SubscriptionPlanId;
+  amountIdr: number;
+  currency: 'IDR';
+  paymentMethod: PaymentMethod;
+  status: 'paid' | 'failed';
+  createdAt: string;
+  paidAt: string | null;
+  referenceCode: string;
+}
+
 export interface LearningSession {
   id: string;
   topic: string;
   objectives: string;
   difficulty: Difficulty;
+  personaStyle?: LumiPersonaStyle;
   documents: PdfDocument[];
   messages: ChatMessage[];
   status: SessionStatus;
@@ -300,6 +355,7 @@ export interface CreateSessionInput {
   topic: string;
   objectives: string;
   difficulty: Difficulty;
+  personaStyle?: LumiPersonaStyle;
   documents: PdfDocument[];
   trainTrackerReference?: TrainTrackerExerciseReference;
 }

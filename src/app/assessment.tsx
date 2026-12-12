@@ -1,20 +1,29 @@
 import { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Share, StyleSheet, Text, View } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { IconButton, TextInput } from 'react-native-paper';
 import {
   AppButton,
   AppCard,
   EmptyState,
+  FeatureGateModal,
   Mascot,
+  ProBadge,
   ScoreBar,
+  ScoreRing,
   ScreenContainer,
   SectionHeader,
 } from '@/components/ui';
 import { ApiError, shouldUseLocalFallback } from '@/services/apiClient';
 import { RuasService } from '@/services/ruasService';
 import { useLearningStore } from '@/store/useLearningStore';
-import { colors, layout, radius, spacing, typography } from '@/theme';
+import {
+  isSubscriptionPro,
+  useSubscriptionStore,
+} from '@/store/useSubscriptionStore';
+import { layout, radius, spacing, typography, useAppTheme } from '@/theme';
 
 const UUID_V4_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -35,8 +44,15 @@ function getOverallSummary(score: number): string {
   return 'Penjelasan sudah menjadi langkah awal yang bagus. Memperluas alur dan contoh akan membantu Lumi memahami konsepnya lebih utuh.';
 }
 
+function getScoreTierLabel(score: number): string {
+  if (score >= 85) return 'Luar Biasa';
+  if (score >= 70) return 'Baik & Terarah';
+  return 'Perlu Pendalaman';
+}
+
 export default function AssessmentScreen() {
   const router = useRouter();
+  const { colors } = useAppTheme();
   const { sessionId } = useLocalSearchParams<{ sessionId?: string }>();
   const session = useLearningStore((state) =>
     state.sessions.find((s) => s.id === sessionId)
@@ -57,6 +73,8 @@ export default function AssessmentScreen() {
   const retryPendingRuasCertifications = useLearningStore(
     (state) => state.retryPendingRuasCertifications
   );
+  const subscription = useSubscriptionStore((state) => state.subscription);
+  const isPro = isSubscriptionPro(subscription);
 
   const isRuasTopic = Boolean(
     session?.topic.toLowerCase().includes('ruas') ||
@@ -70,6 +88,7 @@ export default function AssessmentScreen() {
   const [ruasSubmitting, setRuasSubmitting] = useState(false);
   const [ruasRetrying, setRuasRetrying] = useState(false);
   const [ruasError, setRuasError] = useState<string | null>(null);
+  const [gateVisible, setGateVisible] = useState(false);
 
   if (!session || !session.assessment) {
     return (
@@ -90,6 +109,39 @@ export default function AssessmentScreen() {
   const certification = session.ruasCertification;
   const pendingCertification = session.ruasCertificationPending;
   const trainTrackerRef = session.trainTrackerReference;
+
+  const mascotMood =
+    assessment.overall >= 80
+      ? 'celebrating'
+      : assessment.overall >= 65
+        ? 'proud'
+        : 'happy';
+
+  const handleShareReport = async () => {
+    if (!isPro) {
+      setGateVisible(true);
+      return;
+    }
+    const summaryText = [
+      `Laporan Mengajar LumiSeal — ${session.topic}`,
+      `Skor Keseluruhan: ${assessment.overall}/100 (${getScoreTierLabel(assessment.overall)})`,
+      `• Ketepatan Konsep: ${assessment.conceptualAccuracy}/100`,
+      `• Kelengkapan: ${assessment.completeness}/100`,
+      `• Kejelasan: ${assessment.clarity}/100`,
+      `• Penggunaan Contoh: ${assessment.useOfExamples}/100`,
+      '',
+      assessment.recommendations.length > 0
+        ? `Saran Berikutnya:\n${assessment.recommendations.map((r) => `- ${r}`).join('\n')}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    await Share.share({
+      title: `Penilaian LumiSeal: ${session.topic}`,
+      message: summaryText,
+    }).catch(() => undefined);
+  };
 
   const handleSubmitRuasCertification = async () => {
     const trimmedUserId = ruasUserId.trim();
@@ -128,7 +180,11 @@ export default function AssessmentScreen() {
             ? error.message
             : 'Server tidak terjangkau; menunggu sinkronisasi ke RUAS.'
         );
-      } else if (error instanceof ApiError && error.status === 429 && error.retryAfterSeconds) {
+      } else if (
+        error instanceof ApiError &&
+        error.status === 429 &&
+        error.retryAfterSeconds
+      ) {
         setRuasError(
           `${error.message} Tunggu sekitar ${error.retryAfterSeconds} detik sebelum mengirim ulang.`
         );
@@ -169,6 +225,7 @@ export default function AssessmentScreen() {
         <IconButton
           icon="arrow-left"
           size={24}
+          iconColor={colors.text}
           onPress={() => router.back()}
           accessibilityLabel="Kembali"
           style={styles.backButton}
@@ -178,40 +235,80 @@ export default function AssessmentScreen() {
         </View>
       </View>
 
-      <AppCard style={styles.overallCard}>
-        <Mascot size="md" />
+      <LinearGradient
+        colors={colors.heroGradient}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.overallCard}>
+        <View style={styles.heroVisualRow}>
+          <ScoreRing score={assessment.overall} size={114} invertColors />
+          <Mascot size="md" mood={mascotMood} proCrown={isPro} animated />
+        </View>
+        <View style={styles.tierPill}>
+          <Text style={styles.tierPillText}>
+            {getScoreTierLabel(assessment.overall)}
+          </Text>
+        </View>
         <Text style={styles.overallLabel}>Skor Penjelasan Keseluruhan</Text>
-        <Text style={styles.overallScore}>{assessment.overall}</Text>
         <Text style={styles.overallSummary}>
           {getOverallSummary(assessment.overall)}
         </Text>
-      </AppCard>
+      </LinearGradient>
 
       <SectionHeader title="Rincian Aspek Penjelasan" />
-      <AppCard style={styles.metricsCard}>
+      <AppCard variant="elevated" style={styles.metricsCard}>
         <ScoreBar
           label="Ketepatan Konsep"
           score={assessment.conceptualAccuracy}
+          icon="target"
         />
-        <ScoreBar label="Kelengkapan" score={assessment.completeness} />
-        <ScoreBar label="Kejelasan" score={assessment.clarity} />
+        <ScoreBar
+          label="Kelengkapan"
+          score={assessment.completeness}
+          icon="format-list-checks"
+        />
+        <ScoreBar
+          label="Kejelasan"
+          score={assessment.clarity}
+          icon="lightbulb-outline"
+        />
         <ScoreBar
           label="Penggunaan Contoh"
           score={assessment.useOfExamples}
+          icon="puzzle-outline"
         />
       </AppCard>
 
       <AppCard style={styles.listCard}>
-        <Text style={styles.cardTitle}>Miskonsepsi yang Terdeteksi</Text>
+        <View style={styles.cardTitleRow}>
+          <MaterialCommunityIcons
+            name="alert-decagram-outline"
+            size={20}
+            color={colors.warning}
+          />
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Miskonsepsi yang Terdeteksi
+          </Text>
+        </View>
         {assessment.misconceptions.length === 0 ? (
-          <View style={styles.positiveBadge}>
-            <Text style={styles.positiveText}>
+          <View
+            style={[
+              styles.positiveBadge,
+              { backgroundColor: colors.successContainer },
+            ]}>
+            <Text
+              style={[
+                styles.positiveText,
+                { color: colors.onSuccessContainer },
+              ]}>
               Tidak ada miskonsepsi utama yang terdeteksi dalam penjelasan ini.
             </Text>
           </View>
         ) : (
           assessment.misconceptions.map((item, idx) => (
-            <Text key={idx} style={styles.listItem}>
+            <Text
+              key={idx}
+              style={[styles.listItem, { color: colors.textSecondary }]}>
               • {item}
             </Text>
           ))
@@ -219,14 +316,25 @@ export default function AssessmentScreen() {
       </AppCard>
 
       <AppCard style={styles.listCard}>
-        <Text style={styles.cardTitle}>Konsep untuk Diperkuat</Text>
+        <View style={styles.cardTitleRow}>
+          <MaterialCommunityIcons
+            name="compass-outline"
+            size={20}
+            color={colors.primary}
+          />
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Konsep untuk Diperkuat
+          </Text>
+        </View>
         {assessment.conceptsToImprove.length === 0 ? (
-          <Text style={styles.listItem}>
+          <Text style={[styles.listItem, { color: colors.textSecondary }]}>
             Seluruh konsep inti sudah tercakup dengan baik dalam penjelasan.
           </Text>
         ) : (
           assessment.conceptsToImprove.map((item, idx) => (
-            <Text key={idx} style={styles.listItem}>
+            <Text
+              key={idx}
+              style={[styles.listItem, { color: colors.textSecondary }]}>
               • {item}
             </Text>
           ))
@@ -234,12 +342,49 @@ export default function AssessmentScreen() {
       </AppCard>
 
       <AppCard style={styles.listCard}>
-        <Text style={styles.cardTitle}>Saran Penjelasan Berikutnya</Text>
+        <View style={styles.cardTitleRow}>
+          <MaterialCommunityIcons
+            name="star-outline"
+            size={20}
+            color={colors.secondary}
+          />
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Saran Penjelasan Berikutnya
+          </Text>
+        </View>
         {assessment.recommendations.map((item, idx) => (
-          <Text key={idx} style={styles.listItem}>
+          <Text
+            key={idx}
+            style={[styles.listItem, { color: colors.textSecondary }]}>
             • {item}
           </Text>
         ))}
+      </AppCard>
+
+      <AppCard variant={isPro ? 'tinted' : 'default'} style={styles.shareCard}>
+        <View style={styles.shareHeader}>
+          <View style={styles.shareTitleGroup}>
+            <Text style={[styles.cardTitle, { color: colors.text }]}>
+              Ringkasan Penilaian
+            </Text>
+            <Text style={[styles.shareSub, { color: colors.textSecondary }]}>
+              Bagikan skor & saran belajar sebagai catatan ringkas
+            </Text>
+          </View>
+          {!isPro ? <ProBadge label="PRO" size="sm" /> : null}
+        </View>
+        <AppButton
+          label={
+            isPro
+              ? 'Bagikan Ringkasan Penilaian'
+              : 'Bagikan Ringkasan (Lumi Pro)'
+          }
+          variant={isPro ? 'outline' : 'pro'}
+          icon="share-variant-outline"
+          onPress={() => {
+            void handleShareReport();
+          }}
+        />
       </AppCard>
 
       {trainTrackerRef ? (
@@ -249,28 +394,52 @@ export default function AssessmentScreen() {
             subtitle={`${trainTrackerRef.name} • ${trainTrackerRef.sport} (${trainTrackerRef.level})`}
           />
           {trainTrackerRef.stale ? (
-            <View style={styles.pendingBadge}>
-              <Text style={styles.pendingTitle}>Data mungkin kedaluwarsa</Text>
+            <View
+              style={[
+                styles.pendingBadge,
+                { backgroundColor: colors.warningContainer },
+              ]}>
+              <Text style={[styles.pendingTitle, { color: colors.warning }]}>
+                Data mungkin kedaluwarsa
+              </Text>
             </View>
           ) : null}
           {trainTrackerRef.muscles ? (
-            <Text style={styles.listItem}>
+            <Text style={[styles.listItem, { color: colors.textSecondary }]}>
               Otot utama: {trainTrackerRef.muscles}
             </Text>
           ) : null}
           {trainTrackerRef.cue ? (
-            <View style={styles.cueBox}>
-              <Text style={styles.cueLabel}>Cue Teknik</Text>
-              <Text style={styles.cueText}>{trainTrackerRef.cue}</Text>
+            <View
+              style={[
+                styles.cueBox,
+                { backgroundColor: colors.primaryContainer },
+              ]}>
+              <Text
+                style={[
+                  styles.cueLabel,
+                  { color: colors.onPrimaryContainer },
+                ]}>
+                Cue Teknik
+              </Text>
+              <Text
+                style={[
+                  styles.cueText,
+                  { color: colors.onPrimaryContainer },
+                ]}>
+                {trainTrackerRef.cue}
+              </Text>
             </View>
           ) : null}
           {trainTrackerRef.keyPoints.length > 0 ? (
             <View style={styles.refSection}>
-              <Text style={styles.refSectionTitle}>
+              <Text style={[styles.refSectionTitle, { color: colors.text }]}>
                 Poin Kunci & Langkah Gerakan (keyPoints)
               </Text>
               {trainTrackerRef.keyPoints.map((point, idx) => (
-                <Text key={idx} style={styles.listItem}>
+                <Text
+                  key={idx}
+                  style={[styles.listItem, { color: colors.textSecondary }]}>
                   {idx + 1}. {point}
                 </Text>
               ))}
@@ -278,11 +447,13 @@ export default function AssessmentScreen() {
           ) : null}
           {trainTrackerRef.commonMistakes.length > 0 ? (
             <View style={styles.refSection}>
-              <Text style={styles.refSectionTitle}>
+              <Text style={[styles.refSectionTitle, { color: colors.text }]}>
                 Kesalahan Umum (commonMistakes)
               </Text>
               {trainTrackerRef.commonMistakes.map((mistake, idx) => (
-                <Text key={idx} style={styles.listItem}>
+                <Text
+                  key={idx}
+                  style={[styles.listItem, { color: colors.textSecondary }]}>
                   • {mistake}
                 </Text>
               ))}
@@ -290,14 +461,18 @@ export default function AssessmentScreen() {
           ) : null}
           {trainTrackerRef.easier || trainTrackerRef.harder ? (
             <View style={styles.refSection}>
-              <Text style={styles.refSectionTitle}>Variasi Latihan</Text>
+              <Text style={[styles.refSectionTitle, { color: colors.text }]}>
+                Variasi Latihan
+              </Text>
               {trainTrackerRef.easier ? (
-                <Text style={styles.listItem}>
+                <Text
+                  style={[styles.listItem, { color: colors.textSecondary }]}>
                   • Lebih mudah: {trainTrackerRef.easier}
                 </Text>
               ) : null}
               {trainTrackerRef.harder ? (
-                <Text style={styles.listItem}>
+                <Text
+                  style={[styles.listItem, { color: colors.textSecondary }]}>
                   • Lebih sulit: {trainTrackerRef.harder}
                 </Text>
               ) : null}
@@ -308,63 +483,86 @@ export default function AssessmentScreen() {
 
       {certification ? (
         <AppCard style={styles.listCard}>
-          <Text style={styles.cardTitle}>Sertifikasi Pelapor RUAS</Text>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Sertifikasi Pelapor RUAS
+          </Text>
           <View
             style={[
               styles.positiveBadge,
-              !certification.passed && styles.failedBadge,
+              {
+                backgroundColor: certification.passed
+                  ? colors.successContainer
+                  : colors.errorContainer,
+              },
             ]}>
             <Text
               style={[
                 styles.positiveText,
-                !certification.passed && styles.failedText,
+                {
+                  color: certification.passed
+                    ? colors.onSuccessContainer
+                    : colors.error,
+                },
               ]}>
               {certification.passed
                 ? `Lulus Sertifikasi RUAS (Skor ${certification.score})`
                 : `Belum Lulus Sertifikasi RUAS (Skor ${certification.score}, minimal 75)`}
             </Text>
           </View>
-          <Text style={styles.listItem}>
+          <Text style={[styles.listItem, { color: colors.textSecondary }]}>
             Tier Pelapor: {TIER_LABEL[certification.tier]}
           </Text>
-          <Text style={styles.listItem}>
+          <Text style={[styles.listItem, { color: colors.textSecondary }]}>
             Versi Panduan: {certification.guideVersion}
           </Text>
-          <Text style={styles.listItem}>
+          <Text style={[styles.listItem, { color: colors.textSecondary }]}>
             RUAS User ID: {certification.ruasUserId}
           </Text>
           {certification.misconceptionCodes.length > 0 ? (
-            <Text style={styles.listItem}>
-              Konsep perlu diperjelas: {certification.misconceptionCodes.join(', ')}
+            <Text style={[styles.listItem, { color: colors.textSecondary }]}>
+              Konsep perlu diperjelas:{' '}
+              {certification.misconceptionCodes.join(', ')}
             </Text>
           ) : null}
         </AppCard>
       ) : pendingCertification?.status === 'pending_sync' ? (
         <AppCard style={styles.ruasCard}>
-          <Text style={styles.cardTitle}>Sertifikasi Pelapor RUAS</Text>
-          <View style={styles.pendingBadge}>
-            <Text style={styles.pendingTitle}>Menunggu Sinkronisasi</Text>
-            <Text style={styles.pendingText}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Sertifikasi Pelapor RUAS
+          </Text>
+          <View
+            style={[
+              styles.pendingBadge,
+              { backgroundColor: colors.warningContainer },
+            ]}>
+            <Text style={[styles.pendingTitle, { color: colors.warning }]}>
+              Menunggu Sinkronisasi
+            </Text>
+            <Text style={[styles.pendingText, { color: colors.text }]}>
               Hasil evaluasi (skor {pendingCertification.score}/100) tersimpan
               di outbox dan belum dikonfirmasi oleh RUAS. Status belum
               Tersertifikasi sampai RUAS membalas sukses.
             </Text>
           </View>
-          <Text style={styles.listItem}>
+          <Text style={[styles.listItem, { color: colors.textSecondary }]}>
             RUAS User ID: {pendingCertification.ruasUserId}
           </Text>
-          <Text style={styles.listItem}>
+          <Text style={[styles.listItem, { color: colors.textSecondary }]}>
             Percobaan kirim: {pendingCertification.attempts}x
           </Text>
-          <Text style={styles.listItem}>
+          <Text style={[styles.listItem, { color: colors.textSecondary }]}>
             Keterangan terakhir: {pendingCertification.lastError}
           </Text>
           {pendingCertification.retryAfterAt ? (
-            <Text style={styles.listItem}>
+            <Text style={[styles.listItem, { color: colors.textSecondary }]}>
               Batas Retry-After hingga: {pendingCertification.retryAfterAt}
             </Text>
           ) : null}
-          {ruasError ? <Text style={styles.errorText}>{ruasError}</Text> : null}
+          {ruasError ? (
+            <Text style={[styles.errorText, { color: colors.error }]}>
+              {ruasError}
+            </Text>
+          ) : null}
           <AppButton
             label="Coba Kirim Ulang ke RUAS"
             icon="sync"
@@ -375,9 +573,15 @@ export default function AssessmentScreen() {
         </AppCard>
       ) : pendingCertification?.status === 'conflict' ? (
         <AppCard style={styles.ruasCard}>
-          <Text style={styles.cardTitle}>Sertifikasi Pelapor RUAS</Text>
-          <View style={[styles.positiveBadge, styles.failedBadge]}>
-            <Text style={[styles.positiveText, styles.failedText]}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Sertifikasi Pelapor RUAS
+          </Text>
+          <View
+            style={[
+              styles.positiveBadge,
+              { backgroundColor: colors.errorContainer },
+            ]}>
+            <Text style={[styles.positiveText, { color: colors.error }]}>
               Sinkronisasi Ditolak RUAS (409 Conflict):{' '}
               {pendingCertification.lastError}
             </Text>
@@ -385,8 +589,10 @@ export default function AssessmentScreen() {
         </AppCard>
       ) : showRuasPanel || isRuasTopic ? (
         <AppCard style={styles.ruasCard}>
-          <Text style={styles.cardTitle}>Sertifikasi Pelapor RUAS</Text>
-          <Text style={styles.listItem}>
+          <Text style={[styles.cardTitle, { color: colors.text }]}>
+            Sertifikasi Pelapor RUAS
+          </Text>
+          <Text style={[styles.listItem, { color: colors.textSecondary }]}>
             Kirim skor evaluasi sesi ini ({assessment.overall}/100) ke Core RUAS.
             Syarat lulus RUAS adalah skor minimal 75 dan tidak ada miskonsepsi
             pada konsep wajib (`incident_type` & `severity`).
@@ -402,7 +608,7 @@ export default function AssessmentScreen() {
             }}
             autoCapitalize="none"
             autoCorrect={false}
-            style={styles.textInput}
+            style={{ backgroundColor: colors.surface }}
             outlineColor={colors.outline}
             activeOutlineColor={colors.primary}
           />
@@ -413,11 +619,15 @@ export default function AssessmentScreen() {
             value={guideVersion}
             onChangeText={setGuideVersion}
             autoCapitalize="none"
-            style={styles.textInput}
+            style={{ backgroundColor: colors.surface }}
             outlineColor={colors.outline}
             activeOutlineColor={colors.primary}
           />
-          {ruasError ? <Text style={styles.errorText}>{ruasError}</Text> : null}
+          {ruasError ? (
+            <Text style={[styles.errorText, { color: colors.error }]}>
+              {ruasError}
+            </Text>
+          ) : null}
           <AppButton
             label="Kirim Hasil ke RUAS"
             icon="send-check-outline"
@@ -446,6 +656,16 @@ export default function AssessmentScreen() {
           onPress={() => router.replace('/(tabs)')}
         />
       </View>
+
+      <FeatureGateModal
+        visible={gateVisible}
+        reason="export"
+        onDismiss={() => setGateVisible(false)}
+        onUpgrade={() => {
+          setGateVisible(false);
+          router.push('/premium');
+        }}
+      />
     </ScreenContainer>
   );
 }
@@ -460,24 +680,35 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.xxl,
   },
   overallCard: {
+    borderRadius: radius.xl,
+    padding: spacing.lg,
     alignItems: 'center',
     gap: spacing.xs,
-    backgroundColor: colors.primaryContainer,
-    borderColor: colors.primaryContainer,
+  },
+  heroVisualRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.lg,
+    marginBottom: spacing.xs,
+  },
+  tierPill: {
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    paddingHorizontal: spacing.md,
+    paddingVertical: 4,
+    borderRadius: radius.full,
+  },
+  tierPillText: {
+    ...typography.label,
+    color: '#FFFFFF',
   },
   overallLabel: {
     ...typography.subtitle,
-    color: colors.onPrimaryContainer,
-  },
-  overallScore: {
-    ...typography.display,
-    color: colors.primary,
+    color: '#FFFFFF',
   },
   overallSummary: {
     ...typography.body,
-    color: colors.onPrimaryContainer,
+    color: 'rgba(255, 255, 255, 0.9)',
     textAlign: 'center',
-    marginTop: spacing.xs / 2,
   },
   metricsCard: {
     gap: spacing.md,
@@ -485,39 +716,53 @@ const styles = StyleSheet.create({
   listCard: {
     gap: spacing.xs,
   },
+  cardTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginBottom: 2,
+  },
   cardTitle: {
     ...typography.subtitle,
-    color: colors.text,
   },
   listItem: {
     ...typography.body,
-    color: colors.textSecondary,
+  },
+  shareCard: {
+    gap: spacing.sm,
+  },
+  shareHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  shareTitleGroup: {
+    flex: 1,
+    gap: 2,
+  },
+  shareSub: {
+    ...typography.caption,
   },
   positiveBadge: {
-    backgroundColor: colors.successContainer,
     borderRadius: radius.md,
     padding: spacing.sm,
   },
   positiveText: {
     ...typography.body,
-    color: colors.onSuccessContainer,
   },
   pendingBadge: {
-    backgroundColor: colors.warningContainer,
     borderRadius: radius.md,
     padding: spacing.sm,
     gap: spacing.xs / 2,
   },
   pendingTitle: {
     ...typography.label,
-    color: colors.warning,
   },
   pendingText: {
     ...typography.caption,
-    color: colors.text,
   },
   cueBox: {
-    backgroundColor: colors.primaryContainer,
     borderRadius: radius.md,
     padding: spacing.sm,
     gap: spacing.xs / 2,
@@ -525,11 +770,9 @@ const styles = StyleSheet.create({
   },
   cueLabel: {
     ...typography.label,
-    color: colors.onPrimaryContainer,
   },
   cueText: {
     ...typography.body,
-    color: colors.onPrimaryContainer,
   },
   refSection: {
     gap: spacing.xs / 2,
@@ -537,7 +780,6 @@ const styles = StyleSheet.create({
   },
   refSectionTitle: {
     ...typography.label,
-    color: colors.text,
   },
   header: {
     flexDirection: 'row',
@@ -558,17 +800,7 @@ const styles = StyleSheet.create({
   ruasCard: {
     gap: spacing.sm,
   },
-  textInput: {
-    backgroundColor: colors.surface,
-  },
   errorText: {
     ...typography.caption,
-    color: colors.error,
-  },
-  failedBadge: {
-    backgroundColor: colors.errorContainer,
-  },
-  failedText: {
-    color: colors.error,
   },
 });

@@ -7,7 +7,9 @@ import {
   Text,
   View,
 } from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { TextInput } from 'react-native-paper';
 import {
   AppButton,
@@ -16,7 +18,7 @@ import {
   ScreenContainer,
 } from '@/components/ui';
 import { useAuthStore } from '@/store/useAuthStore';
-import { colors, layout, spacing, typography } from '@/theme';
+import { layout, radius, spacing, typography, useAppTheme } from '@/theme';
 import {
   normalizeEmail,
   validateLoginForm,
@@ -25,11 +27,13 @@ import {
 
 export default function LoginScreen() {
   const router = useRouter();
+  const { colors } = useAppTheme();
   const signIn = useAuthStore((state) => state.signIn);
   const isSubmitting = useAuthStore((state) => state.isSubmitting);
   const authError = useAuthStore((state) => state.error);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<AuthFormErrors>({});
 
   const handleLogin = async () => {
@@ -49,18 +53,24 @@ export default function LoginScreen() {
         scroll
         edges={['top', 'bottom', 'left', 'right']}
         contentContainerStyle={styles.content}>
-        <View style={styles.hero}>
-          <Mascot size="lg" />
+        <LinearGradient
+          colors={colors.heroGradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.heroCard}>
+          <Mascot size="lg" mood="happy" animated />
           <Text style={styles.brand}>LumiSeal</Text>
           <Text style={styles.tagline}>
-            Login untuk melanjutkan sesi belajar dan progresmu.
+            Belajar lebih paham dengan mengajari Lumi setiap hari.
           </Text>
-        </View>
+        </LinearGradient>
 
-        <AppCard style={styles.formCard}>
-          <Text style={styles.title}>Selamat datang kembali</Text>
+        <AppCard variant="elevated" style={styles.formCard}>
+          <Text style={[styles.title, { color: colors.text }]}>
+            Selamat datang kembali
+          </Text>
           <View style={styles.field}>
-            <Text style={styles.label}>Email</Text>
+            <Text style={[styles.label, { color: colors.text }]}>Email</Text>
             <TextInput
               mode="outlined"
               value={email}
@@ -74,18 +84,21 @@ export default function LoginScreen() {
               keyboardType="email-address"
               autoCapitalize="none"
               autoComplete="email"
+              left={<TextInput.Icon icon="email-outline" />}
               error={Boolean(errors.email)}
-              style={styles.input}
+              style={[styles.input, { backgroundColor: colors.surface }]}
               outlineColor={colors.outline}
               activeOutlineColor={colors.primary}
             />
             {errors.email ? (
-              <Text style={styles.fieldError}>{errors.email}</Text>
+              <Text style={[styles.fieldError, { color: colors.error }]}>
+                {errors.email}
+              </Text>
             ) : null}
           </View>
 
           <View style={styles.field}>
-            <Text style={styles.label}>Password</Text>
+            <Text style={[styles.label, { color: colors.text }]}>Password</Text>
             <TextInput
               mode="outlined"
               value={password}
@@ -96,23 +109,45 @@ export default function LoginScreen() {
                 }
               }}
               placeholder="Masukkan password"
-              secureTextEntry
+              secureTextEntry={!showPassword}
               autoCapitalize="none"
               autoComplete="current-password"
+              left={<TextInput.Icon icon="lock-outline" />}
+              right={
+                <TextInput.Icon
+                  icon={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                  onPress={() => setShowPassword((prev) => !prev)}
+                />
+              }
               error={Boolean(errors.password)}
-              style={styles.input}
+              style={[styles.input, { backgroundColor: colors.surface }]}
               outlineColor={colors.outline}
               activeOutlineColor={colors.primary}
             />
             {errors.password ? (
-              <Text style={styles.fieldError}>{errors.password}</Text>
+              <Text style={[styles.fieldError, { color: colors.error }]}>
+                {errors.password}
+              </Text>
             ) : null}
           </View>
 
           {authError ? (
-            <Text accessibilityRole="alert" style={styles.authError}>
-              {authError}
-            </Text>
+            <View
+              style={[
+                styles.errorBox,
+                { backgroundColor: colors.errorContainer },
+              ]}>
+              <MaterialCommunityIcons
+                name="alert-circle-outline"
+                size={18}
+                color={colors.error}
+              />
+              <Text
+                accessibilityRole="alert"
+                style={[styles.authError, { color: colors.error }]}>
+                {authError}
+              </Text>
+            </View>
           ) : null}
 
           <AppButton
@@ -125,12 +160,16 @@ export default function LoginScreen() {
         </AppCard>
 
         <View style={styles.footer}>
-          <Text style={styles.footerText}>Belum punya akun?</Text>
+          <Text style={[styles.footerText, { color: colors.textSecondary }]}>
+            Belum punya akun?
+          </Text>
           <Pressable
             accessibilityRole="button"
             onPress={() => router.push('/register')}
             style={styles.registerButton}>
-            <Text style={styles.registerText}>Daftar sekarang</Text>
+            <Text style={[styles.registerText, { color: colors.primary }]}>
+              Daftar sekarang
+            </Text>
           </Pressable>
         </View>
       </ScreenContainer>
@@ -144,19 +183,21 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     justifyContent: 'center',
     gap: spacing.lg,
-    paddingVertical: spacing.xl,
+    paddingVertical: spacing.lg,
   },
-  hero: {
+  heroCard: {
+    borderRadius: radius.xl,
+    padding: spacing.lg,
     alignItems: 'center',
     gap: spacing.xs,
   },
   brand: {
     ...typography.display,
-    color: colors.primary,
+    color: '#FFFFFF',
   },
   tagline: {
     ...typography.body,
-    color: colors.textSecondary,
+    color: 'rgba(255, 255, 255, 0.9)',
     textAlign: 'center',
   },
   formCard: {
@@ -164,7 +205,6 @@ const styles = StyleSheet.create({
   },
   title: {
     ...typography.headline,
-    color: colors.text,
     textAlign: 'center',
   },
   field: {
@@ -172,19 +212,21 @@ const styles = StyleSheet.create({
   },
   label: {
     ...typography.label,
-    color: colors.text,
   },
-  input: {
-    backgroundColor: colors.surface,
-  },
+  input: {},
   fieldError: {
     ...typography.caption,
-    color: colors.error,
+  },
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    borderRadius: radius.md,
+    padding: spacing.sm,
   },
   authError: {
-    ...typography.body,
-    color: colors.error,
-    textAlign: 'center',
+    ...typography.caption,
+    flex: 1,
   },
   footer: {
     alignItems: 'center',
@@ -192,7 +234,6 @@ const styles = StyleSheet.create({
   },
   footerText: {
     ...typography.body,
-    color: colors.textSecondary,
   },
   registerButton: {
     minHeight: layout.minTouchTarget,
@@ -201,6 +242,5 @@ const styles = StyleSheet.create({
   },
   registerText: {
     ...typography.label,
-    color: colors.primary,
   },
 });

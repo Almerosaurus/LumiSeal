@@ -2,8 +2,12 @@ import {
   selectAverageScore,
   selectBestScore,
   selectCompletedSessions,
+  selectDimensionAverages,
   selectFrequentMisconceptions,
+  selectMonthlySessionCount,
+  selectRecentActivityDays,
   selectScoreTrend,
+  selectStudyStreakDays,
   selectTopicComparison,
   selectTotalCompleted,
 } from '@/store/selectors';
@@ -102,5 +106,71 @@ describe('learning progress selectors', () => {
       { concept: 'Base case belum jelas', count: 2 },
       { concept: 'Contoh kurang', count: 1 },
     ]);
+  });
+
+  test('computes monthly count, study streak, dimension averages, and 14-day activity', () => {
+    const referenceNow = new Date(2026, 11, 11, 15, 0, 0);
+    const day0 = new Date(2026, 11, 11, 10, 0, 0).toISOString();
+    const day1 = new Date(2026, 11, 10, 10, 0, 0).toISOString();
+    const day2 = new Date(2026, 11, 9, 10, 0, 0).toISOString();
+    const prevMonth = new Date(2026, 10, 20, 10, 0, 0).toISOString();
+
+    const a1 = {
+      ...makeAssessment(80),
+      conceptualAccuracy: 90,
+      completeness: 80,
+      clarity: 84,
+      useOfExamples: 66,
+    };
+    const a2 = {
+      ...makeAssessment(70),
+      conceptualAccuracy: 80,
+      completeness: 70,
+      clarity: 76,
+      useOfExamples: 54,
+    };
+
+    const sessions = [
+      makeSession({
+        id: 's1',
+        status: 'completed',
+        createdAt: day0,
+        completedAt: day0,
+        assessment: a1,
+      }),
+      makeSession({
+        id: 's2',
+        status: 'completed',
+        createdAt: day1,
+        completedAt: day1,
+        assessment: a2,
+      }),
+      makeSession({
+        id: 's3',
+        status: 'active',
+        createdAt: day2,
+      }),
+      makeSession({
+        id: 's4',
+        status: 'active',
+        createdAt: prevMonth,
+      }),
+    ];
+
+    expect(selectMonthlySessionCount(sessions, referenceNow)).toBe(3);
+    expect(selectStudyStreakDays(sessions, referenceNow)).toBe(3);
+    expect(selectDimensionAverages(sessions)).toEqual({
+      conceptualAccuracy: 85,
+      completeness: 75,
+      clarity: 80,
+      useOfExamples: 60,
+      strongestKey: 'conceptualAccuracy',
+      weakestKey: 'useOfExamples',
+    });
+
+    const activity = selectRecentActivityDays(sessions, 14, referenceNow);
+    expect(activity).toHaveLength(14);
+    expect(activity.filter((d) => d.active)).toHaveLength(3);
+    expect(activity[13].active).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { colors, radius, spacing, typography } from '@/theme';
+import { radius, spacing, typography, useAppTheme } from '@/theme';
 import type { RuasIncidentType, RuasSeverity, RuasStudyCase } from '@/types';
 import { AppButton } from './AppButton';
 import { AppCard } from './AppCard';
@@ -27,6 +27,7 @@ export function RuasCaseCard({
   selected = false,
   onSelect,
 }: RuasCaseCardProps) {
+  const { colors } = useAppTheme();
   const typeLabel = studyCase.incidentType
     ? TYPE_LABEL[studyCase.incidentType]
     : 'Sertifikasi RUAS';
@@ -35,37 +36,53 @@ export function RuasCaseCard({
     : null;
 
   return (
-    <AppCard style={[styles.card, selected && styles.cardSelected]}>
+    <AppCard
+      style={[
+        styles.card,
+        selected && {
+          borderColor: colors.primary,
+          backgroundColor: colors.primaryContainer,
+        },
+      ]}>
       <View style={styles.badgeRow}>
         <View
           style={[
             styles.badge,
-            studyCase.isCertificationPreset
-              ? styles.badgePrimary
-              : styles.badgeSecondary,
+            {
+              backgroundColor: studyCase.isCertificationPreset
+                ? colors.primaryContainer
+                : colors.secondaryContainer,
+            },
           ]}>
           <Text
             style={[
               styles.badgeText,
-              studyCase.isCertificationPreset
-                ? styles.badgeTextPrimary
-                : styles.badgeTextSecondary,
+              {
+                color: studyCase.isCertificationPreset
+                  ? colors.onPrimaryContainer
+                  : colors.onSecondaryContainer,
+              },
             ]}>
             {typeLabel}
           </Text>
         </View>
 
         {severityLabel ? (
-          <View style={[styles.badge, styles.badgeNeutral]}>
-            <Text style={[styles.badgeText, styles.badgeTextNeutral]}>
+          <View
+            style={[styles.badge, { backgroundColor: colors.surfaceVariant }]}>
+            <Text style={[styles.badgeText, { color: colors.textSecondary }]}>
               Keparahan {severityLabel}
             </Text>
           </View>
         ) : null}
       </View>
 
-      <Text style={styles.title}>{studyCase.title}</Text>
-      <Text style={styles.subtitle}>{studyCase.subtitle}</Text>
+      <Text style={[styles.title, { color: colors.text }]}>
+        {studyCase.title}
+      </Text>
+      <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+        {studyCase.subtitle}
+      </Text>
 
       <AppButton
         label={selected ? 'Topik Dipilih' : 'Gunakan Topik'}
@@ -81,10 +98,6 @@ const styles = StyleSheet.create({
   card: {
     gap: spacing.xs,
   },
-  cardSelected: {
-    borderColor: colors.primary,
-    backgroundColor: colors.primaryContainer,
-  },
   badgeRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -95,35 +108,15 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs / 2,
     borderRadius: radius.full,
   },
-  badgePrimary: {
-    backgroundColor: colors.primaryContainer,
-  },
-  badgeSecondary: {
-    backgroundColor: colors.secondaryContainer,
-  },
-  badgeNeutral: {
-    backgroundColor: colors.surfaceVariant,
-  },
   badgeText: {
     ...typography.caption,
     fontWeight: '600',
   },
-  badgeTextPrimary: {
-    color: colors.onPrimaryContainer,
-  },
-  badgeTextSecondary: {
-    color: colors.onSecondaryContainer,
-  },
-  badgeTextNeutral: {
-    color: colors.textSecondary,
-  },
   title: {
     ...typography.subtitle,
-    color: colors.text,
   },
   subtitle: {
     ...typography.caption,
-    color: colors.textSecondary,
     marginBottom: spacing.xs,
   },
 });

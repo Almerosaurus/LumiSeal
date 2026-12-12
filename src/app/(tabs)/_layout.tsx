@@ -1,7 +1,9 @@
 import { NativeTabs } from 'expo-router/native-tabs';
-import { colors } from '@/theme';
+import { useAppTheme } from '@/theme';
 
 export default function TabsLayout() {
+  const { colors } = useAppTheme();
+
   return (
     <NativeTabs
       backgroundColor={colors.surface}

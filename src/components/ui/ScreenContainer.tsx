@@ -7,7 +7,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { SafeAreaView, type Edge } from 'react-native-safe-area-context';
-import { colors, layout, spacing } from '@/theme';
+import { layout, spacing, useAppTheme } from '@/theme';
 
 interface ScreenContainerProps {
   children: ReactNode;
@@ -24,8 +24,13 @@ export function ScreenContainer({
   style,
   contentContainerStyle,
 }: ScreenContainerProps) {
+  const { colors } = useAppTheme();
+
   return (
-    <SafeAreaView edges={edges} style={[styles.safe, style]}>
+    <SafeAreaView
+      edges={edges}
+      collapsable={false}
+      style={[styles.safe, { backgroundColor: colors.background }, style]}>
       {scroll ? (
         <ScrollView
           contentContainerStyle={[styles.scrollContent, contentContainerStyle]}
@@ -45,7 +50,6 @@ export function ScreenContainer({
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
-    backgroundColor: colors.background,
   },
   scrollContent: {
     flexGrow: 1,

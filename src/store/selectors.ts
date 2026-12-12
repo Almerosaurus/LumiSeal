@@ -1,4 +1,4 @@
-import type { LearningSession } from '@/types';
+import type { Assessment, LearningSession } from '@/types';
 
 export interface ScoreTrendPoint {
   sessionId: string;
@@ -18,8 +18,37 @@ export interface FrequentMisconceptionItem {
   count: number;
 }
 
+export type AssessmentDimensionKey =
+  | 'conceptualAccuracy'
+  | 'completeness'
+  | 'clarity'
+  | 'useOfExamples';
+
+export interface DimensionAverages {
+  conceptualAccuracy: number;
+  completeness: number;
+  clarity: number;
+  useOfExamples: number;
+  strongestKey: AssessmentDimensionKey;
+  weakestKey: AssessmentDimensionKey;
+}
+
+export interface RecentActivityDay {
+  dateKey: string;
+  label: string;
+  count: number;
+  active: boolean;
+}
+
 function getSessionTimestamp(session: LearningSession): number {
   return new Date(session.completedAt ?? session.createdAt).getTime();
+}
+
+function toLocalDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function selectCompletedSessions(
@@ -108,4 +137,132 @@ export function selectFrequentMisconceptions(
   return Array.from(counts.entries())
     .map(([concept, count]) => ({ concept, count }))
     .sort((a, b) => b.count - a.count);
+}
+
+export function selectMonthlySessionCount(
+  sessions: LearningSession[],
+  now: Date = new Date()
+): number {
+  const targetYear = now.getFullYear();
+  const targetMonth = now.getMonth();
+  return sessions.filter((session) => {
+    const created = new Date(session.createdAt);
+    if (!Number.isFinite(created.getTime())) return false;
+    return (
+      created.getFullYear() === targetYear &&
+      created.getMonth() === targetMonth
+    );
+  }).length;
+}
+
+export function selectStudyStreakDays(
+  sessions: LearningSession[],
+  now: Date = new Date()
+): number {
+  if (sessions.length === 0) return 0;
+
+  const activeDays = new Set<string>();
+  for (const session of sessions) {
+    const date = new Date(session.completedAt ?? session.createdAt);
+    if (Number.isFinite(date.getTime())) {
+      activeDays.add(toLocalDateKey(date));
+    }
+  }
+
+  if (activeDays.size === 0) return 0;
+
+  const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (!activeDays.has(toLocalDateKey(cursor))) {
+    cursor.setDate(cursor.getDate() - 1);
+    if (!activeDays.has(toLocalDateKey(cursor))) {
+      return 0;
+    }
+  }
+
+  let streak = 0;
+  while (activeDays.has(toLocalDateKey(cursor))) {
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
+}
+
+const DIMENSION_KEYS: AssessmentDimensionKey[] = [
+  'conceptualAccuracy',
+  'completeness',
+  'clarity',
+  'useOfExamples',
+];
+
+export function selectDimensionAverages(
+  sessions: LearningSession[]
+): DimensionAverages | null {
+  const completed = selectCompletedSessions(sessions);
+  if (completed.length === 0) return null;
+
+  const sums: Record<AssessmentDimensionKey, number> = {
+    conceptualAccuracy: 0,
+    completeness: 0,
+    clarity: 0,
+    useOfExamples: 0,
+  };
+
+  for (const session of completed) {
+    const assessment = session.assessment as Assessment;
+    for (const key of DIMENSION_KEYS) {
+      sums[key] += assessment[key];
+    }
+  }
+
+  const averages: Record<AssessmentDimensionKey, number> = {
+    conceptualAccuracy: Math.round(sums.conceptualAccuracy / completed.length),
+    completeness: Math.round(sums.completeness / completed.length),
+    clarity: Math.round(sums.clarity / completed.length),
+    useOfExamples: Math.round(sums.useOfExamples / completed.length),
+  };
+
+  let strongestKey: AssessmentDimensionKey = DIMENSION_KEYS[0];
+  let weakestKey: AssessmentDimensionKey = DIMENSION_KEYS[0];
+  for (const key of DIMENSION_KEYS) {
+    if (averages[key] > averages[strongestKey]) strongestKey = key;
+    if (averages[key] < averages[weakestKey]) weakestKey = key;
+  }
+
+  return {
+    ...averages,
+    strongestKey,
+    weakestKey,
+  };
+}
+
+export function selectRecentActivityDays(
+  sessions: LearningSession[],
+  days: number = 14,
+  now: Date = new Date()
+): RecentActivityDay[] {
+  const counts = new Map<string, number>();
+  for (const session of sessions) {
+    const date = new Date(session.completedAt ?? session.createdAt);
+    if (!Number.isFinite(date.getTime())) continue;
+    const key = toLocalDateKey(date);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  const result: RecentActivityDay[] = [];
+  for (let offset = days - 1; offset >= 0; offset -= 1) {
+    const day = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - offset
+    );
+    const dateKey = toLocalDateKey(day);
+    const count = counts.get(dateKey) ?? 0;
+    result.push({
+      dateKey,
+      label: day.toLocaleDateString('id-ID', { day: 'numeric' }),
+      count,
+      active: count > 0,
+    });
+  }
+  return result;
 }

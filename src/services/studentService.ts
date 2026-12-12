@@ -1,4 +1,10 @@
-import type { ChatMessage, LearningSession, ReplyType, StudentReply } from '@/types';
+import type {
+  ChatMessage,
+  LearningSession,
+  LumiPersonaStyle,
+  ReplyType,
+  StudentReply,
+} from '@/types';
 import {
   postJson,
   shouldUseLocalFallback,
@@ -99,6 +105,24 @@ function chooseReplyType(
   return 'probe-deeper';
 }
 
+const PERSONA_OPENERS: Record<LumiPersonaStyle, (topic: string) => string> = {
+  curious: (topic) =>
+    `Halo! Aku Lumi. Aku penasaran banget belajar tentang "${topic}". Boleh mulai jelasin konsep dasarnya dulu?`,
+  socratic: (topic) =>
+    `Hai! Aku Lumi dengan mode Sokratis. Soal "${topic}", menurutmu prinsip dasar apa yang menjadi fondasi utamanya dan mengapa?`,
+  supportive: (topic) =>
+    `Halo! Senang sekali belajar "${topic}" bersamamu hari ini. Santai saja, boleh mulai dari gambaran besarnya dulu ya!`,
+  'exam-prep': (topic) =>
+    `Siap menguji pemahaman "${topic}"! Coba jelaskan definisi intinya secara ringkas dan tepat seperti menjawab soal ujian.`,
+};
+
+const PERSONA_SUFFIX: Record<LumiPersonaStyle, string> = {
+  curious: '',
+  socratic: ' Jelaskan alasan sebab-akibatnya juga ya!',
+  supportive: ' Kamu sudah di jalur yang bagus—lanjutkan pelan-pelan!',
+  'exam-prep': ' Sertakan syarat atau batas berlakunya juga bila ada.',
+};
+
 async function localFallbackReply(
   session: LearningSession,
   messages: ChatMessage[]
@@ -106,20 +130,22 @@ async function localFallbackReply(
   const userMessages = messages.filter((m) => m.sender === 'user');
   const waitMs = 650 + ((userMessages.length * 137) % 450);
   await delay(waitMs);
+  const style: LumiPersonaStyle = session.personaStyle ?? 'curious';
 
   if (userMessages.length === 0) {
     return {
       replyType: 'clarify',
-      text: `Halo! Aku Lumi. Aku penasaran banget belajar tentang "${session.topic}". Boleh mulai jelasin konsep dasarnya dulu?`,
+      text: PERSONA_OPENERS[style](session.topic),
     };
   }
 
   const lastUserMessage = userMessages[userMessages.length - 1];
   const replyType = chooseReplyType(userMessages, lastUserMessage.text);
   const seed = userMessages.length + lastUserMessage.text.length;
-  const text = pickFromPool(PHRASE_POOLS[replyType], seed, session.topic);
+  const baseText = pickFromPool(PHRASE_POOLS[replyType], seed, session.topic);
+  const suffix = style === 'curious' ? '' : PERSONA_SUFFIX[style];
 
-  return { text, replyType };
+  return { text: `${baseText}${suffix}`, replyType };
 }
 
 export const StudentService = {

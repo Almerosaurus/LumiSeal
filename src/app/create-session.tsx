@@ -8,26 +8,44 @@ import {
   View,
 } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { IconButton, TextInput } from 'react-native-paper';
 import {
   AppButton,
   AppCard,
+  FeatureGateModal,
+  ProBadge,
   RuasCaseCard,
   ScreenContainer,
   SectionHeader,
   TrainTrackerExerciseCard,
+  type FeatureGateReason,
 } from '@/components/ui';
+import {
+  FREE_MONTHLY_SESSION_LIMIT,
+  LUMI_PERSONA_OPTIONS,
+} from '@/data/subscriptionPlans';
 import {
   RUAS_AREA_PRESETS,
   RuasService,
   type RuasAreaPreset,
 } from '@/services/ruasService';
 import { TrainTrackerService } from '@/services/trainTrackerService';
-import { useLearningStore } from '@/store/useLearningStore';
-import { colors, layout, radius, spacing, typography } from '@/theme';
+import {
+  selectMonthlySessionCount,
+  useLearningStore,
+} from '@/store/useLearningStore';
+import {
+  getMaxPdfCount,
+  isPersonaUnlocked,
+  isSubscriptionPro,
+  useSubscriptionStore,
+} from '@/store/useSubscriptionStore';
+import { layout, radius, spacing, typography, useAppTheme } from '@/theme';
 import type {
   Difficulty,
+  LumiPersonaStyle,
   PdfDocument,
   RuasStudyCase,
   RuasStudyCasesResponse,
@@ -50,10 +68,10 @@ import {
 
 type MaterialSourceTab = 'manual' | 'traintracker' | 'ruas';
 
-const SOURCE_TABS: { id: MaterialSourceTab; label: string }[] = [
-  { id: 'manual', label: 'Manual' },
-  { id: 'traintracker', label: 'TrainTracker' },
-  { id: 'ruas', label: 'RUAS' },
+const SOURCE_TABS: { id: MaterialSourceTab; label: string; icon: string }[] = [
+  { id: 'manual', label: 'Manual', icon: 'pencil-outline' },
+  { id: 'traintracker', label: 'TrainTracker', icon: 'dumbbell' },
+  { id: 'ruas', label: 'RUAS', icon: 'road-variant' },
 ];
 
 const DIFFICULTIES: { value: Difficulty; label: string }[] = [
@@ -81,29 +99,49 @@ const DEFAULT_VISIBLE_EXERCISES = 8;
 
 export default function CreateSessionScreen() {
   const router = useRouter();
+  const { colors } = useAppTheme();
+  const { topic: initialTopicParam } = useLocalSearchParams<{
+    topic?: string;
+  }>();
+
+  const sessions = useLearningStore((state) => state.sessions);
   const createSession = useLearningStore((state) => state.createSession);
   const syncSession = useLearningStore((state) => state.syncSession);
+  const subscription = useSubscriptionStore((state) => state.subscription);
+
+  const isPro = isSubscriptionPro(subscription);
+  const maxPdfs = getMaxPdfCount(subscription);
+  const monthlySessionCount = selectMonthlySessionCount(sessions);
 
   const [sourceTab, setSourceTab] = useState<MaterialSourceTab>('manual');
-  const [topic, setTopic] = useState('');
+  const [topic, setTopic] = useState(
+    typeof initialTopicParam === 'string' ? initialTopicParam : ''
+  );
   const [objectives, setObjectives] = useState('');
   const [difficulty, setDifficulty] = useState<Difficulty>('Beginner');
+  const [personaStyle, setPersonaStyle] = useState<LumiPersonaStyle>('curious');
   const [documents, setDocuments] = useState<PdfDocument[]>([]);
   const [errors, setErrors] = useState<FormErrors>({});
   const [isStarting, setIsStarting] = useState(false);
 
+  const [gateReason, setGateReason] = useState<FeatureGateReason | null>(null);
+
   // TrainTracker state
-  const [ttData, setTtData] = useState<TrainTrackerCatalogResponse | null>(null);
+  const [ttData, setTtData] = useState<TrainTrackerCatalogResponse | null>(
+    null
+  );
   const [ttLoading, setTtLoading] = useState(false);
   const [ttError, setTtError] = useState<string | null>(null);
   const [ttSearch, setTtSearch] = useState('');
   const [ttSportFilter, setTtSportFilter] = useState('all');
   const [ttShowAll, setTtShowAll] = useState(false);
-  const [ttDetailLoadingId, setTtDetailLoadingId] = useState<string | null>(null);
+  const [ttDetailLoadingId, setTtDetailLoadingId] = useState<string | null>(
+    null
+  );
   const [selectedTrainTrackerRef, setSelectedTrainTrackerRef] =
     useState<TrainTrackerExerciseReference | null>(null);
 
-  // Priority 3: Outdoor advice state
+  // Outdoor advice state
   const [outdoorAreaId, setOutdoorAreaId] =
     useState<RuasAreaPreset['id']>('bandung-pusat');
   const [outdoorAdvice, setOutdoorAdvice] =
@@ -354,10 +392,15 @@ export default function CreateSessionScreen() {
 
   const handlePickDocuments = async () => {
     setErrors((prev) => ({ ...prev, picker: undefined }));
+    if (documents.length >= maxPdfs) {
+      setGateReason('pdf_limit');
+      return;
+    }
+
     try {
       const result = await DocumentPicker.getDocumentAsync({
         type: 'application/pdf',
-        multiple: true,
+        multiple: isPro,
         copyToCacheDirectory: true,
       });
 
@@ -372,7 +415,13 @@ export default function CreateSessionScreen() {
         uri: asset.uri,
       }));
 
-      setDocuments((prev) => mergeUniqueDocuments(prev, nextDocs));
+      const merged = mergeUniqueDocuments(documents, nextDocs);
+      if (merged.length > maxPdfs) {
+        setDocuments(merged.slice(0, maxPdfs));
+        setGateReason('pdf_limit');
+        return;
+      }
+      setDocuments(merged);
     } catch {
       setErrors((prev) => ({
         ...prev,
@@ -385,6 +434,14 @@ export default function CreateSessionScreen() {
     setDocuments((prev) => prev.filter((doc) => doc.id !== docId));
   };
 
+  const handleSelectPersona = (style: LumiPersonaStyle) => {
+    if (!isPersonaUnlocked(style, subscription)) {
+      setGateReason('persona');
+      return;
+    }
+    setPersonaStyle(style);
+  };
+
   const validate = (): boolean => {
     const nextErrors = validateCreateSession(topic, objectives);
     setErrors(nextErrors);
@@ -393,13 +450,24 @@ export default function CreateSessionScreen() {
 
   const handleStart = async () => {
     if (!validate()) return;
+    if (!isPro && monthlySessionCount >= FREE_MONTHLY_SESSION_LIMIT) {
+      setGateReason('session_limit');
+      return;
+    }
 
     setIsStarting(true);
     try {
+      const effectivePersona: LumiPersonaStyle = isPersonaUnlocked(
+        personaStyle,
+        subscription
+      )
+        ? personaStyle
+        : 'curious';
       const sessionId = createSession({
         topic,
         objectives,
         difficulty,
+        personaStyle: effectivePersona,
         documents,
         ...(selectedTrainTrackerRef
           ? { trainTrackerReference: selectedTrainTrackerRef }
@@ -429,11 +497,31 @@ export default function CreateSessionScreen() {
           <IconButton
             icon="arrow-left"
             size={24}
+            iconColor={colors.text}
             onPress={() => router.back()}
             accessibilityLabel="Kembali"
             style={styles.backButton}
           />
-          <Text style={styles.headerTitle}>Buat Sesi Belajar</Text>
+          <Text style={[styles.headerTitle, { color: colors.text }]}>
+            Buat Sesi Belajar
+          </Text>
+          {!isPro ? (
+            <View
+              style={[
+                styles.quotaChip,
+                { backgroundColor: colors.primaryContainer },
+              ]}>
+              <Text
+                style={[
+                  styles.quotaChipText,
+                  { color: colors.onPrimaryContainer },
+                ]}>
+                {monthlySessionCount}/{FREE_MONTHLY_SESSION_LIMIT} bln
+              </Text>
+            </View>
+          ) : (
+            <ProBadge label="PRO" size="sm" />
+          )}
         </View>
 
         <View style={styles.sourceTabRow}>
@@ -445,11 +533,22 @@ export default function CreateSessionScreen() {
                 onPress={() => handleSelectSourceTab(tab.id)}
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
-                style={[styles.sourceTab, active && styles.sourceTabSelected]}>
+                style={[
+                  styles.sourceTab,
+                  {
+                    backgroundColor: active ? colors.primary : colors.surface,
+                    borderColor: active ? colors.primary : colors.outline,
+                  },
+                ]}>
+                <MaterialCommunityIcons
+                  name={tab.icon as never}
+                  size={16}
+                  color={active ? colors.onPrimary : colors.textSecondary}
+                />
                 <Text
                   style={[
                     styles.sourceTabText,
-                    active && styles.sourceTabTextSelected,
+                    { color: active ? colors.onPrimary : colors.text },
                   ]}>
                   {tab.label}
                 </Text>
@@ -475,7 +574,7 @@ export default function CreateSessionScreen() {
               value={ttSearch}
               onChangeText={setTtSearch}
               left={<TextInput.Icon icon="magnify" />}
-              style={styles.textInput}
+              style={{ backgroundColor: colors.surface }}
               outlineColor={colors.outline}
               activeOutlineColor={colors.primary}
             />
@@ -491,12 +590,21 @@ export default function CreateSessionScreen() {
                     accessibilityState={{ selected }}
                     style={[
                       styles.areaChip,
-                      selected && styles.areaChipSelected,
+                      {
+                        backgroundColor: selected
+                          ? colors.primaryContainer
+                          : colors.surface,
+                        borderColor: selected ? colors.primary : colors.outline,
+                      },
                     ]}>
                     <Text
                       style={[
                         styles.areaChipText,
-                        selected && styles.areaChipTextSelected,
+                        {
+                          color: selected
+                            ? colors.onPrimaryContainer
+                            : colors.textSecondary,
+                        },
                       ]}>
                       {item.label}
                     </Text>
@@ -506,19 +614,29 @@ export default function CreateSessionScreen() {
             </View>
 
             {ttData?.stale ? (
-              <AppCard style={styles.staleCard}>
-                <Text style={styles.staleTitle}>Data mungkin kedaluwarsa</Text>
-                <Text style={styles.staleText}>
+              <AppCard
+                style={[
+                  styles.staleCard,
+                  {
+                    backgroundColor: colors.warningContainer,
+                    borderColor: colors.warning,
+                  },
+                ]}>
+                <Text style={[styles.staleTitle, { color: colors.warning }]}>
+                  Data mungkin kedaluwarsa
+                </Text>
+                <Text style={[styles.staleText, { color: colors.text }]}>
                   Server TrainTracker sedang tidak tersedia. Menampilkan katalog
                   terakhir dari cache perangkat.
                 </Text>
               </AppCard>
             ) : ttData ? (
-              <AppCard style={styles.ruasMetaCard}>
-                <Text style={styles.ruasMetaTitle}>
+              <AppCard variant="tinted" style={styles.ruasMetaCard}>
+                <Text style={[styles.ruasMetaTitle, { color: colors.text }]}>
                   Katalog TrainTracker ({filteredExercises.length} gerakan)
                 </Text>
-                <Text style={styles.ruasMetaText}>
+                <Text
+                  style={[styles.ruasMetaText, { color: colors.textSecondary }]}>
                   Sumber: {ttData.source === 'live' ? 'Live API' : 'Cache lokal'}
                   {ttData.etag ? ` • ETag ${ttData.etag}` : ''}
                 </Text>
@@ -526,14 +644,20 @@ export default function CreateSessionScreen() {
             ) : null}
 
             {ttLoading ? (
-              <Text style={styles.ruasStatusText}>
+              <Text
+                style={[
+                  styles.ruasStatusText,
+                  { color: colors.textSecondary },
+                ]}>
                 Mengambil katalog latihan dari TrainTracker...
               </Text>
             ) : null}
 
             {ttError ? (
               <AppCard style={styles.ruasErrorCard}>
-                <Text style={styles.errorText}>{ttError}</Text>
+                <Text style={[styles.errorText, { color: colors.error }]}>
+                  {ttError}
+                </Text>
                 <AppButton
                   label="Coba Muat Ulang TrainTracker"
                   variant="outline"
@@ -569,7 +693,7 @@ export default function CreateSessionScreen() {
               </View>
             ) : !ttLoading && !ttError && ttData ? (
               <AppCard>
-                <Text style={styles.emptyPdf}>
+                <Text style={[styles.emptyPdf, { color: colors.textMuted }]}>
                   Tidak ada gerakan yang cocok dengan pencarianmu.
                 </Text>
               </AppCard>
@@ -578,8 +702,8 @@ export default function CreateSessionScreen() {
             {selectedTrainTrackerRef &&
             (selectedTrainTrackerRef.sport === 'running' ||
               selectedTrainTrackerRef.locations.includes('outdoor')) ? (
-              <AppCard style={styles.outdoorCard}>
-                <Text style={styles.ruasMetaTitle}>
+              <AppCard variant="tinted" style={styles.outdoorCard}>
+                <Text style={[styles.ruasMetaTitle, { color: colors.text }]}>
                   Kondisi Luar Ruangan (RUAS) — {selectedTrainTrackerRef.name}
                 </Text>
                 <View style={styles.areaRow}>
@@ -593,12 +717,23 @@ export default function CreateSessionScreen() {
                         accessibilityState={{ selected }}
                         style={[
                           styles.areaChip,
-                          selected && styles.areaChipSelected,
+                          {
+                            backgroundColor: selected
+                              ? colors.primaryContainer
+                              : colors.surface,
+                            borderColor: selected
+                              ? colors.primary
+                              : colors.outline,
+                          },
                         ]}>
                         <Text
                           style={[
                             styles.areaChipText,
-                            selected && styles.areaChipTextSelected,
+                            {
+                              color: selected
+                                ? colors.onPrimaryContainer
+                                : colors.textSecondary,
+                            },
                           ]}>
                           {preset.label}
                         </Text>
@@ -608,13 +743,19 @@ export default function CreateSessionScreen() {
                 </View>
 
                 {outdoorLoading ? (
-                  <Text style={styles.ruasStatusText}>
+                  <Text
+                    style={[
+                      styles.ruasStatusText,
+                      { color: colors.textSecondary },
+                    ]}>
                     Mengecek cuaca dan risiko jalan RUAS...
                   </Text>
                 ) : null}
 
                 {outdoorError ? (
-                  <Text style={styles.errorText}>{outdoorError}</Text>
+                  <Text style={[styles.errorText, { color: colors.error }]}>
+                    {outdoorError}
+                  </Text>
                 ) : null}
 
                 {outdoorAdvice ? (
@@ -622,36 +763,59 @@ export default function CreateSessionScreen() {
                     <View
                       style={[
                         styles.safetyBadge,
-                        outdoorAdvice.safetyLevel === 'disarankan_indoor'
-                          ? styles.safetyDanger
-                          : outdoorAdvice.safetyLevel === 'waspada'
-                            ? styles.safetyWarning
-                            : outdoorAdvice.safetyLevel === 'aman'
-                              ? styles.safetySafe
-                              : styles.safetyNeutral,
+                        {
+                          backgroundColor:
+                            outdoorAdvice.safetyLevel === 'disarankan_indoor'
+                              ? colors.errorContainer
+                              : outdoorAdvice.safetyLevel === 'waspada'
+                                ? colors.warningContainer
+                                : outdoorAdvice.safetyLevel === 'aman'
+                                  ? colors.successContainer
+                                  : colors.surface,
+                        },
                       ]}>
-                      <Text style={styles.safetyBadgeText}>
+                      <Text
+                        style={[
+                          styles.safetyBadgeText,
+                          { color: colors.text },
+                        ]}>
                         {SAFETY_LABEL[outdoorAdvice.safetyLevel]}
                       </Text>
                     </View>
-                    <Text style={styles.ruasMetaText}>
+                    <Text
+                      style={[
+                        styles.ruasMetaText,
+                        { color: colors.textSecondary },
+                      ]}>
                       {outdoorAdvice.summary}
                     </Text>
                     {outdoorAdvice.weather &&
                     outdoorAdvice.weather.temperatureC !== null ? (
-                      <Text style={styles.ruasMetaText}>
+                      <Text
+                        style={[
+                          styles.ruasMetaText,
+                          { color: colors.textSecondary },
+                        ]}>
                         Cuaca: {outdoorAdvice.weather.temperatureC}°C • Hujan{' '}
                         {outdoorAdvice.weather.precipitationMm ?? 0} mm • Angin{' '}
                         {outdoorAdvice.weather.windSpeedKmh ?? 0} km/jam
                       </Text>
                     ) : null}
                     {outdoorAdvice.roadRisk ? (
-                      <Text style={styles.ruasMetaText}>
+                      <Text
+                        style={[
+                          styles.ruasMetaText,
+                          { color: colors.textSecondary },
+                        ]}>
                         Risiko jalan RUAS: {outdoorAdvice.roadRisk.riskLevel}{' '}
                         (skor {outdoorAdvice.roadRisk.riskScore.toFixed(1)})
                       </Text>
                     ) : null}
-                    <Text style={styles.ruasMetaText}>
+                    <Text
+                      style={[
+                        styles.ruasMetaText,
+                        { color: colors.textSecondary },
+                      ]}>
                       Basis analisis:{' '}
                       {outdoorAdvice.basedOn === 'weather+road-risk'
                         ? 'Cuaca + Risiko Jalan RUAS'
@@ -659,7 +823,11 @@ export default function CreateSessionScreen() {
                           ? 'Cuaca RUAS (API key risk:read belum aktif)'
                           : 'Data RUAS tidak tersedia'}
                     </Text>
-                    <Text style={styles.ruasMetaText}>
+                    <Text
+                      style={[
+                        styles.ruasMetaText,
+                        { color: colors.textSecondary },
+                      ]}>
                       Saran waktu: {outdoorAdvice.bestTimeSuggestion}
                     </Text>
                     <AppButton
@@ -670,7 +838,11 @@ export default function CreateSessionScreen() {
                     />
                     {outdoorAdvice.indoorAlternatives.length > 0 ? (
                       <View style={styles.indoorWrap}>
-                        <Text style={styles.ruasMetaTitle}>
+                        <Text
+                          style={[
+                            styles.ruasMetaTitle,
+                            { color: colors.text },
+                          ]}>
                           Alternatif Indoor dari TrainTracker:
                         </Text>
                         {outdoorAdvice.indoorAlternatives.map((alt) => (
@@ -714,12 +886,21 @@ export default function CreateSessionScreen() {
                     accessibilityState={{ selected }}
                     style={[
                       styles.areaChip,
-                      selected && styles.areaChipSelected,
+                      {
+                        backgroundColor: selected
+                          ? colors.primaryContainer
+                          : colors.surface,
+                        borderColor: selected ? colors.primary : colors.outline,
+                      },
                     ]}>
                     <Text
                       style={[
                         styles.areaChipText,
-                        selected && styles.areaChipTextSelected,
+                        {
+                          color: selected
+                            ? colors.onPrimaryContainer
+                            : colors.textSecondary,
+                        },
                       ]}>
                       {preset.label}
                     </Text>
@@ -729,8 +910,8 @@ export default function CreateSessionScreen() {
             </View>
 
             {ruasData ? (
-              <AppCard style={styles.ruasMetaCard}>
-                <Text style={styles.ruasMetaTitle}>
+              <AppCard variant="tinted" style={styles.ruasMetaCard}>
+                <Text style={[styles.ruasMetaTitle, { color: colors.text }]}>
                   {ruasData.source === 'live'
                     ? 'Data Live RUAS'
                     : ruasData.source === 'cache'
@@ -740,25 +921,39 @@ export default function CreateSessionScreen() {
                       : 'Mode Terbatas RUAS'}
                 </Text>
                 {ruasData.guide?.configured && ruasData.guide.version ? (
-                  <Text style={styles.ruasMetaText}>
+                  <Text
+                    style={[
+                      styles.ruasMetaText,
+                      { color: colors.textSecondary },
+                    ]}>
                     Versi Panduan Sertifikasi RUAS: v{ruasData.guide.version}
                   </Text>
                 ) : null}
                 {ruasData.weather && ruasData.weather.temperatureC !== null ? (
-                  <Text style={styles.ruasMetaText}>
+                  <Text
+                    style={[
+                      styles.ruasMetaText,
+                      { color: colors.textSecondary },
+                    ]}>
                     Cuaca area: {ruasData.weather.temperatureC}°C • Curah hujan{' '}
                     {ruasData.weather.precipitationMm ?? 0} mm (
                     {ruasData.weather.source})
                   </Text>
                 ) : null}
                 {ruasData.roadRisk ? (
-                  <Text style={styles.ruasMetaText}>
+                  <Text
+                    style={[
+                      styles.ruasMetaText,
+                      { color: colors.textSecondary },
+                    ]}>
                     Risiko area: {ruasData.roadRisk.riskLevel} (skor{' '}
                     {ruasData.roadRisk.riskScore.toFixed(1)})
                   </Text>
                 ) : null}
                 {ruasData.warnings.slice(0, 2).map((warning, idx) => (
-                  <Text key={idx} style={styles.ruasWarningText}>
+                  <Text
+                    key={idx}
+                    style={[styles.ruasWarningText, { color: colors.warning }]}>
                     • {warning}
                   </Text>
                 ))}
@@ -766,14 +961,20 @@ export default function CreateSessionScreen() {
             ) : null}
 
             {ruasLoading ? (
-              <Text style={styles.ruasStatusText}>
+              <Text
+                style={[
+                  styles.ruasStatusText,
+                  { color: colors.textSecondary },
+                ]}>
                 Mengambil studi kasus dari RUAS...
               </Text>
             ) : null}
 
             {ruasError ? (
               <AppCard style={styles.ruasErrorCard}>
-                <Text style={styles.errorText}>{ruasError}</Text>
+                <Text style={[styles.errorText, { color: colors.error }]}>
+                  {ruasError}
+                </Text>
                 <AppButton
                   label="Coba Muat Ulang RUAS"
                   variant="outline"
@@ -800,13 +1001,21 @@ export default function CreateSessionScreen() {
         ) : null}
 
         {selectedTrainTrackerRef ? (
-          <AppCard style={styles.attachedRefCard}>
+          <AppCard
+            style={{
+              backgroundColor: colors.primaryContainer,
+              borderColor: colors.primary,
+            }}>
             <View style={styles.attachedRefRow}>
               <View style={styles.docInfo}>
-                <Text style={styles.ruasMetaTitle}>
+                <Text style={[styles.ruasMetaTitle, { color: colors.text }]}>
                   Referensi Terpasang: {selectedTrainTrackerRef.name}
                 </Text>
-                <Text style={styles.ruasMetaText}>
+                <Text
+                  style={[
+                    styles.ruasMetaText,
+                    { color: colors.onPrimaryContainer },
+                  ]}>
                   {selectedTrainTrackerRef.keyPoints.length} langkah •{' '}
                   {selectedTrainTrackerRef.commonMistakes.length} kesalahan umum
                   • variasi lebih mudah/sulit akan tampil di halaman Penilaian
@@ -815,6 +1024,7 @@ export default function CreateSessionScreen() {
               <IconButton
                 icon="close"
                 size={20}
+                iconColor={colors.onPrimaryContainer}
                 onPress={() => {
                   setSelectedTrainTrackerRef(null);
                   setOutdoorAdvice(null);
@@ -825,9 +1035,11 @@ export default function CreateSessionScreen() {
           </AppCard>
         ) : null}
 
-        <AppCard style={styles.formCard}>
+        <AppCard variant="elevated" style={styles.formCard}>
           <View style={styles.field}>
-            <Text style={styles.label}>Topik yang Akan Diajarkan</Text>
+            <Text style={[styles.label, { color: colors.text }]}>
+              Topik yang Akan Diajarkan
+            </Text>
             <TextInput
               mode="outlined"
               placeholder="Contoh: Fotosintesis pada Tumbuhan"
@@ -838,17 +1050,21 @@ export default function CreateSessionScreen() {
                 if (errors.topic) setErrors((e) => ({ ...e, topic: undefined }));
               }}
               error={Boolean(errors.topic)}
-              style={styles.textInput}
+              style={{ backgroundColor: colors.surface }}
               outlineColor={colors.outline}
               activeOutlineColor={colors.primary}
             />
             {errors.topic ? (
-              <Text style={styles.errorText}>{errors.topic}</Text>
+              <Text style={[styles.errorText, { color: colors.error }]}>
+                {errors.topic}
+              </Text>
             ) : null}
           </View>
 
           <View style={styles.field}>
-            <Text style={styles.label}>Tujuan Belajar</Text>
+            <Text style={[styles.label, { color: colors.text }]}>
+              Tujuan Belajar
+            </Text>
             <TextInput
               mode="outlined"
               multiline
@@ -864,17 +1080,21 @@ export default function CreateSessionScreen() {
                 }
               }}
               error={Boolean(errors.objectives)}
-              style={styles.textInput}
+              style={{ backgroundColor: colors.surface }}
               outlineColor={colors.outline}
               activeOutlineColor={colors.primary}
             />
             {errors.objectives ? (
-              <Text style={styles.errorText}>{errors.objectives}</Text>
+              <Text style={[styles.errorText, { color: colors.error }]}>
+                {errors.objectives}
+              </Text>
             ) : null}
           </View>
 
           <View style={styles.field}>
-            <Text style={styles.label}>Tingkat Kesulitan</Text>
+            <Text style={[styles.label, { color: colors.text }]}>
+              Tingkat Kesulitan
+            </Text>
             <View style={styles.difficultyRow}>
               {DIFFICULTIES.map((item) => {
                 const selected = difficulty === item.value;
@@ -886,12 +1106,17 @@ export default function CreateSessionScreen() {
                     accessibilityState={{ selected }}
                     style={[
                       styles.difficultyChip,
-                      selected && styles.difficultyChipSelected,
+                      {
+                        backgroundColor: selected
+                          ? colors.primary
+                          : colors.surface,
+                        borderColor: selected ? colors.primary : colors.outline,
+                      },
                     ]}>
                     <Text
                       style={[
                         styles.difficultyText,
-                        selected && styles.difficultyTextSelected,
+                        { color: selected ? colors.onPrimary : colors.text },
                       ]}>
                       {item.label}
                     </Text>
@@ -903,8 +1128,83 @@ export default function CreateSessionScreen() {
         </AppCard>
 
         <SectionHeader
+          title="Gaya Mengajar Lumi"
+          subtitle="Pilih cara Lumi menanggapi dan menguji penjelasanmu"
+          badge={!isPro ? <ProBadge label="3 GAYA PRO" size="sm" /> : undefined}
+        />
+
+        <View style={styles.personaGrid}>
+          {LUMI_PERSONA_OPTIONS.map((option) => {
+            const unlocked = isPersonaUnlocked(option.id, subscription);
+            const selected = personaStyle === option.id;
+            return (
+              <Pressable
+                key={option.id}
+                onPress={() => handleSelectPersona(option.id)}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
+                style={[
+                  styles.personaCard,
+                  {
+                    backgroundColor: selected
+                      ? colors.primaryContainer
+                      : colors.surface,
+                    borderColor: selected ? colors.primary : colors.outline,
+                    borderWidth: selected
+                      ? layout.borderWidthMedium
+                      : layout.borderWidthThin,
+                  },
+                ]}>
+                <View style={styles.personaTop}>
+                  <MaterialCommunityIcons
+                    name={option.icon as never}
+                    size={20}
+                    color={
+                      selected
+                        ? colors.primary
+                        : unlocked
+                          ? colors.textSecondary
+                          : colors.proAccent
+                    }
+                  />
+                  {option.proOnly && !unlocked ? (
+                    <ProBadge label="PRO" size="sm" />
+                  ) : null}
+                </View>
+                <Text
+                  style={[
+                    styles.personaLabel,
+                    {
+                      color: selected
+                        ? colors.onPrimaryContainer
+                        : colors.text,
+                    },
+                  ]}>
+                  {option.label}
+                </Text>
+                <Text
+                  style={[
+                    styles.personaDesc,
+                    {
+                      color: selected
+                        ? colors.onPrimaryContainer
+                        : colors.textSecondary,
+                    },
+                  ]}>
+                  {option.description}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <SectionHeader
           title="Materi PDF (Opsional)"
-          subtitle="Pilih satu atau beberapa file PDF sebagai referensi"
+          subtitle={
+            isPro
+              ? `Pilih hingga ${maxPdfs} file PDF sebagai referensi`
+              : `Paket Gratis mendukung ${maxPdfs} PDF (Pro: hingga 10 PDF)`
+          }
         />
 
         <AppCard style={styles.pdfCard}>
@@ -915,23 +1215,35 @@ export default function CreateSessionScreen() {
             onPress={handlePickDocuments}
           />
           {errors.picker ? (
-            <Text style={styles.errorText}>{errors.picker}</Text>
+            <Text style={[styles.errorText, { color: colors.error }]}>
+              {errors.picker}
+            </Text>
           ) : null}
 
           {documents.length === 0 ? (
-            <Text style={styles.emptyPdf}>Belum ada PDF dipilih.</Text>
+            <Text style={[styles.emptyPdf, { color: colors.textMuted }]}>
+              Belum ada PDF dipilih.
+            </Text>
           ) : (
             <View style={styles.docList}>
               {documents.map((doc) => (
-                <View key={doc.id} style={styles.docItem}>
+                <View
+                  key={doc.id}
+                  style={[
+                    styles.docItem,
+                    { backgroundColor: colors.surfaceVariant },
+                  ]}>
                   <View style={styles.docInfo}>
                     <Text
-                      style={styles.docName}
+                      style={[styles.docName, { color: colors.text }]}
                       numberOfLines={1}
                       ellipsizeMode="middle">
                       {doc.name}
                     </Text>
-                    <Text style={styles.docSize}>{formatBytes(doc.size)}</Text>
+                    <Text
+                      style={[styles.docSize, { color: colors.textSecondary }]}>
+                      {formatBytes(doc.size)}
+                    </Text>
                   </View>
                   <IconButton
                     icon="close"
@@ -948,7 +1260,13 @@ export default function CreateSessionScreen() {
         </AppCard>
 
         {appliedNotice ? (
-          <Text style={styles.appliedNotice}>{appliedNotice}</Text>
+          <Text
+            style={[
+              styles.appliedNotice,
+              { color: colors.onSuccessContainer },
+            ]}>
+            {appliedNotice}
+          </Text>
         ) : null}
 
         <AppButton
@@ -959,6 +1277,16 @@ export default function CreateSessionScreen() {
           onPress={handleStart}
         />
       </ScreenContainer>
+
+      <FeatureGateModal
+        visible={gateReason !== null}
+        reason={gateReason ?? 'persona'}
+        onDismiss={() => setGateReason(null)}
+        onUpgrade={() => {
+          setGateReason(null);
+          router.push('/premium');
+        }}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -983,8 +1311,16 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     ...typography.headline,
-    color: colors.text,
     flex: 1,
+  },
+  quotaChip: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: radius.full,
+  },
+  quotaChipText: {
+    ...typography.caption,
+    fontWeight: '700',
   },
   sourceTabRow: {
     flexDirection: 'row',
@@ -995,42 +1331,30 @@ const styles = StyleSheet.create({
     minHeight: layout.minTouchTarget,
     borderRadius: radius.md,
     borderWidth: layout.borderWidthThin,
-    borderColor: colors.outline,
-    backgroundColor: colors.surface,
+    flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
+    gap: 6,
     paddingHorizontal: spacing.xs,
-  },
-  sourceTabSelected: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primary,
   },
   sourceTabText: {
     ...typography.label,
-    color: colors.text,
-  },
-  sourceTabTextSelected: {
-    color: colors.onPrimary,
+    fontSize: 12,
   },
   integrationSection: {
     gap: spacing.sm,
   },
   staleCard: {
     gap: spacing.xs / 2,
-    backgroundColor: colors.warningContainer,
-    borderColor: colors.warning,
   },
   staleTitle: {
     ...typography.label,
-    color: colors.warning,
   },
   staleText: {
     ...typography.caption,
-    color: colors.text,
   },
   outdoorCard: {
     gap: spacing.sm,
-    backgroundColor: colors.surfaceVariant,
   },
   outdoorBody: {
     gap: spacing.xs,
@@ -1041,30 +1365,13 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs / 2,
     borderRadius: radius.full,
   },
-  safetySafe: {
-    backgroundColor: colors.successContainer,
-  },
-  safetyWarning: {
-    backgroundColor: colors.warningContainer,
-  },
-  safetyDanger: {
-    backgroundColor: colors.errorContainer,
-  },
-  safetyNeutral: {
-    backgroundColor: colors.surface,
-  },
   safetyBadgeText: {
     ...typography.caption,
     fontWeight: '700',
-    color: colors.text,
   },
   indoorWrap: {
     gap: spacing.xs,
     marginTop: spacing.xs,
-  },
-  attachedRefCard: {
-    backgroundColor: colors.primaryContainer,
-    borderColor: colors.primary,
   },
   attachedRefRow: {
     flexDirection: 'row',
@@ -1079,14 +1386,9 @@ const styles = StyleSheet.create({
   },
   label: {
     ...typography.label,
-    color: colors.text,
-  },
-  textInput: {
-    backgroundColor: colors.surface,
   },
   errorText: {
     ...typography.caption,
-    color: colors.error,
   },
   difficultyRow: {
     flexDirection: 'row',
@@ -1098,28 +1400,40 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     borderRadius: radius.md,
     borderWidth: layout.borderWidthThin,
-    borderColor: colors.outline,
-    backgroundColor: colors.surface,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  difficultyChipSelected: {
-    backgroundColor: colors.primary,
-    borderColor: colors.primary,
-  },
   difficultyText: {
     ...typography.label,
-    color: colors.text,
   },
-  difficultyTextSelected: {
-    color: colors.onPrimary,
+  personaGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  personaCard: {
+    width: '48%',
+    flexGrow: 1,
+    borderRadius: radius.lg,
+    padding: spacing.sm,
+    gap: 4,
+  },
+  personaTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  personaLabel: {
+    ...typography.subtitle,
+  },
+  personaDesc: {
+    ...typography.caption,
   },
   pdfCard: {
     gap: spacing.sm,
   },
   emptyPdf: {
     ...typography.caption,
-    color: colors.textMuted,
     textAlign: 'center',
   },
   docList: {
@@ -1128,7 +1442,6 @@ const styles = StyleSheet.create({
   docItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: colors.surfaceVariant,
     borderRadius: radius.md,
     paddingLeft: spacing.md,
     paddingRight: spacing.xs,
@@ -1141,11 +1454,9 @@ const styles = StyleSheet.create({
   },
   docName: {
     ...typography.subtitle,
-    color: colors.text,
   },
   docSize: {
     ...typography.caption,
-    color: colors.textSecondary,
   },
   removeButton: {
     minWidth: layout.minTouchTarget,
@@ -1154,7 +1465,6 @@ const styles = StyleSheet.create({
   },
   appliedNotice: {
     ...typography.caption,
-    color: colors.onSuccessContainer,
     textAlign: 'center',
   },
   areaRow: {
@@ -1167,42 +1477,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     borderRadius: radius.full,
     borderWidth: layout.borderWidthThin,
-    borderColor: colors.outline,
-    backgroundColor: colors.surface,
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  areaChipSelected: {
-    backgroundColor: colors.primaryContainer,
-    borderColor: colors.primary,
   },
   areaChipText: {
     ...typography.caption,
     fontWeight: '600',
-    color: colors.textSecondary,
-  },
-  areaChipTextSelected: {
-    color: colors.onPrimaryContainer,
   },
   ruasMetaCard: {
     gap: spacing.xs / 2,
-    backgroundColor: colors.surfaceVariant,
   },
   ruasMetaTitle: {
     ...typography.label,
-    color: colors.text,
   },
   ruasMetaText: {
     ...typography.caption,
-    color: colors.textSecondary,
   },
   ruasWarningText: {
     ...typography.caption,
-    color: colors.warning,
   },
   ruasStatusText: {
     ...typography.caption,
-    color: colors.textSecondary,
     textAlign: 'center',
   },
   ruasErrorCard: {

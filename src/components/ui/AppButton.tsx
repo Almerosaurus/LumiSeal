@@ -1,9 +1,21 @@
 import type { ReactNode } from 'react';
-import { StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import {
+  Platform,
+  StyleSheet,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { Button } from 'react-native-paper';
-import { colors, layout, radius, typography } from '@/theme';
+import { layout, radius, typography, useAppTheme } from '@/theme';
 
-type AppButtonVariant = 'primary' | 'secondary' | 'outline' | 'danger';
+type AppButtonVariant =
+  | 'primary'
+  | 'secondary'
+  | 'outline'
+  | 'danger'
+  | 'pro'
+  | 'ghost';
 
 interface AppButtonProps {
   label: string;
@@ -26,22 +38,48 @@ export function AppButton({
   style,
   accessibilityLabel,
 }: AppButtonProps) {
-  const mode = variant === 'outline' ? 'outlined' : 'contained';
+  const { colors } = useAppTheme();
+
+  const mode =
+    variant === 'outline'
+      ? 'outlined'
+      : variant === 'ghost'
+        ? 'text'
+        : 'contained';
+
   const buttonColor =
     variant === 'secondary'
       ? colors.secondary
       : variant === 'danger'
         ? colors.error
-        : variant === 'outline'
-          ? colors.surface
-          : colors.primary;
+        : variant === 'pro'
+          ? colors.proAccent
+          : variant === 'outline'
+            ? colors.surface
+            : variant === 'ghost'
+              ? 'transparent'
+              : colors.primary;
 
-  const textColor = variant === 'outline' ? colors.primary : colors.onPrimary;
+  const textColor =
+    variant === 'outline' || variant === 'ghost'
+      ? colors.primary
+      : variant === 'pro'
+        ? '#FFFFFF'
+        : colors.onPrimary;
+
+  const handlePress = () => {
+    if (Platform.OS !== 'web') {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(
+        () => undefined
+      );
+    }
+    onPress();
+  };
 
   return (
     <Button
       mode={mode}
-      onPress={onPress}
+      onPress={handlePress}
       disabled={disabled || loading}
       loading={loading}
       icon={icon}
@@ -50,7 +88,10 @@ export function AppButton({
       accessibilityLabel={accessibilityLabel ?? label}
       style={[
         styles.button,
-        variant === 'outline' && styles.outlineBorder,
+        variant === 'outline' && {
+          borderColor: colors.primary,
+          borderWidth: layout.borderWidthMedium,
+        },
         style,
       ]}
       contentStyle={styles.content}
@@ -63,10 +104,6 @@ export function AppButton({
 const styles = StyleSheet.create({
   button: {
     borderRadius: radius.md,
-  },
-  outlineBorder: {
-    borderColor: colors.primary,
-    borderWidth: layout.borderWidthMedium,
   },
   content: {
     minHeight: layout.minTouchTarget,

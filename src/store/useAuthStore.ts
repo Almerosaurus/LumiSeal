@@ -14,6 +14,7 @@ import {
   storeRefreshToken,
 } from '@/services/tokenStorage';
 import { useLearningStore } from '@/store/useLearningStore';
+import { useSubscriptionStore } from '@/store/useSubscriptionStore';
 import type { AuthResponse, AuthUser } from '@/types';
 
 export type AuthStatus = 'restoring' | 'signedOut' | 'signedIn';
@@ -54,6 +55,7 @@ async function clearLocalSession(): Promise<void> {
     void clearRuasCache();
     void clearTrainTrackerCache();
     useLearningStore.getState().resetUserData();
+    useSubscriptionStore.getState().resetSubscription();
     useAuthStore.setState({
       status: 'signedOut',
       user: null,
@@ -80,6 +82,7 @@ async function acceptAuthResponse(
     accessToken: response.tokens.accessToken,
     error: null,
   });
+  useSubscriptionStore.getState().bindUser(response.user.id);
   await useLearningStore.getState().hydrateUserData(response.user);
 }
 
@@ -104,6 +107,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       await get().refreshAccessToken();
       const user = get().user;
       if (user && operationEpoch === authEpoch) {
+        useSubscriptionStore.getState().bindUser(user.id);
         await useLearningStore.getState().hydrateUserData(user);
       }
     } catch (error) {

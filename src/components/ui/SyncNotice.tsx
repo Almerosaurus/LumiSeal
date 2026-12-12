@@ -1,7 +1,8 @@
-import { StyleSheet, Text } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { spacing, typography, useAppTheme } from '@/theme';
 import { AppButton } from './AppButton';
 import { AppCard } from './AppCard';
-import { colors, spacing, typography } from '@/theme';
 
 interface SyncNoticeProps {
   message?: string | null;
@@ -16,14 +17,29 @@ export function SyncNotice({
   isSyncing = false,
   onRetry,
 }: SyncNoticeProps) {
+  const { colors } = useAppTheme();
   if (!message && pendingCount === 0) return null;
 
   return (
-    <AppCard style={styles.card}>
-      <Text style={styles.text}>
-        {message ??
-          `${pendingCount} sesi menunggu sinkronisasi. Perubahan tetap aman di perangkat.`}
-      </Text>
+    <AppCard
+      style={[
+        styles.card,
+        {
+          backgroundColor: colors.warningContainer,
+          borderColor: colors.warning,
+        },
+      ]}>
+      <View style={styles.row}>
+        <MaterialCommunityIcons
+          name="cloud-sync-outline"
+          size={20}
+          color={colors.warning}
+        />
+        <Text style={[styles.text, { color: colors.text }]}>
+          {message ??
+            `${pendingCount} sesi menunggu sinkronisasi. Perubahan tetap aman di perangkat.`}
+        </Text>
+      </View>
       {onRetry ? (
         <AppButton
           label="Coba Sinkronkan"
@@ -40,11 +56,14 @@ export function SyncNotice({
 const styles = StyleSheet.create({
   card: {
     gap: spacing.sm,
-    backgroundColor: colors.warningContainer,
-    borderColor: colors.warningContainer,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.xs,
   },
   text: {
     ...typography.caption,
-    color: colors.text,
+    flex: 1,
   },
 });

@@ -1,13 +1,14 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { colors, spacing, typography } from '@/theme';
+import { spacing, typography, useAppTheme } from '@/theme';
 import { AppButton } from './AppButton';
-import { Mascot } from './Mascot';
+import { Mascot, type MascotMood } from './Mascot';
 
 interface EmptyStateProps {
   title: string;
   description: string;
   actionLabel?: string;
   onActionPress?: () => void;
+  mood?: MascotMood;
 }
 
 export function EmptyState({
@@ -15,12 +16,17 @@ export function EmptyState({
   description,
   actionLabel,
   onActionPress,
+  mood = 'curious',
 }: EmptyStateProps) {
+  const { colors } = useAppTheme();
+
   return (
     <View style={styles.container}>
-      <Mascot size="md" />
-      <Text style={styles.title}>{title}</Text>
-      <Text style={styles.description}>{description}</Text>
+      <Mascot size="md" mood={mood} />
+      <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+      <Text style={[styles.description, { color: colors.textSecondary }]}>
+        {description}
+      </Text>
       {actionLabel && onActionPress ? (
         <AppButton label={actionLabel} onPress={onActionPress} />
       ) : null}
@@ -37,12 +43,10 @@ const styles = StyleSheet.create({
   },
   title: {
     ...typography.title,
-    color: colors.text,
     textAlign: 'center',
   },
   description: {
     ...typography.body,
-    color: colors.textSecondary,
     textAlign: 'center',
   },
 });

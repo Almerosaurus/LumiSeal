@@ -1,11 +1,13 @@
+import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, layout, spacing, typography } from '@/theme';
+import { layout, spacing, typography, useAppTheme } from '@/theme';
 
 interface SectionHeaderProps {
   title: string;
   subtitle?: string;
   actionLabel?: string;
   onActionPress?: () => void;
+  badge?: ReactNode;
 }
 
 export function SectionHeader({
@@ -13,19 +15,31 @@ export function SectionHeader({
   subtitle,
   actionLabel,
   onActionPress,
+  badge,
 }: SectionHeaderProps) {
+  const { colors } = useAppTheme();
+
   return (
     <View style={styles.row}>
       <View style={styles.textGroup}>
-        <Text style={styles.title}>{title}</Text>
-        {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
+        <View style={styles.titleRow}>
+          <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+          {badge}
+        </View>
+        {subtitle ? (
+          <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+            {subtitle}
+          </Text>
+        ) : null}
       </View>
       {actionLabel && onActionPress ? (
         <Pressable
           onPress={onActionPress}
           style={styles.actionButton}
           accessibilityRole="button">
-          <Text style={styles.actionText}>{actionLabel}</Text>
+          <Text style={[styles.actionText, { color: colors.primary }]}>
+            {actionLabel}
+          </Text>
         </Pressable>
       ) : null}
     </View>
@@ -42,13 +56,17 @@ const styles = StyleSheet.create({
   textGroup: {
     flex: 1,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    flexWrap: 'wrap',
+  },
   title: {
     ...typography.title,
-    color: colors.text,
   },
   subtitle: {
     ...typography.caption,
-    color: colors.textSecondary,
     marginTop: spacing.xs / 2,
   },
   actionButton: {
@@ -58,6 +76,5 @@ const styles = StyleSheet.create({
   },
   actionText: {
     ...typography.label,
-    color: colors.primary,
   },
 });

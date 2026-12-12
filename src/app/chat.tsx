@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { Dialog, IconButton, Portal, TextInput } from 'react-native-paper';
 import {
   AppButton,
@@ -16,15 +17,44 @@ import {
   Mascot,
   ScreenContainer,
 } from '@/components/ui';
+import { LUMI_PERSONA_OPTIONS } from '@/data/subscriptionPlans';
 import { AssessmentService, StudentService } from '@/services';
 import { useLearningStore } from '@/store/useLearningStore';
-import { colors, layout, radius, spacing, typography } from '@/theme';
-import type { ChatMessage } from '@/types';
+import {
+  isSubscriptionPro,
+  useSubscriptionStore,
+} from '@/store/useSubscriptionStore';
+import { layout, radius, spacing, typography, useAppTheme } from '@/theme';
+import type { ChatMessage, ReplyType } from '@/types';
 import { createId } from '@/utils/id';
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/utils/validationLimits';
 
+const REPLY_TYPE_BADGE: Record<ReplyType, string> = {
+  clarify: 'Klarifikasi',
+  'probe-deeper': 'Gali Lebih Dalam',
+  'ask-example': 'Minta Contoh',
+  'check-understanding': 'Cek Pemahaman',
+  'wrap-up': 'Penutup',
+};
+
+const STARTER_PROMPTS = [
+  'Konsep dasarnya adalah...',
+  'Contoh nyatanya seperti...',
+  'Alasan proses ini terjadi karena...',
+];
+
+function formatTime(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export default function TeachingChatScreen() {
   const router = useRouter();
+  const { colors } = useAppTheme();
   const { sessionId } = useLocalSearchParams<{ sessionId?: string }>();
   const listRef = useRef<FlatList<ChatMessage>>(null);
 
@@ -36,9 +66,12 @@ export default function TeachingChatScreen() {
   const setStudentTyping = useLearningStore((state) => state.setStudentTyping);
   const completeSession = useLearningStore((state) => state.completeSession);
   const syncSession = useLearningStore((state) => state.syncSession);
+  const subscription = useSubscriptionStore((state) => state.subscription);
+  const isPro = isSubscriptionPro(subscription);
 
   const [inputText, setInputText] = useState('');
   const [confirmVisible, setConfirmVisible] = useState(false);
+  const [objectivesExpanded, setObjectivesExpanded] = useState(false);
   const [isEnding, setIsEnding] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
 
@@ -98,6 +131,11 @@ export default function TeachingChatScreen() {
       </ScreenContainer>
     );
   }
+
+  const personaLabel =
+    LUMI_PERSONA_OPTIONS.find((p) => p.id === session.personaStyle)?.label ??
+    'Penasaran';
+  const hasUserMessages = session.messages.some((m) => m.sender === 'user');
 
   const handleSend = async () => {
     const trimmed = inputText.trim();
@@ -170,30 +208,91 @@ export default function TeachingChatScreen() {
 
   return (
     <ScreenContainer edges={['top', 'bottom', 'left', 'right']}>
-      <View style={styles.header}>
+      <View
+        style={[
+          styles.header,
+          {
+            backgroundColor: colors.surface,
+            borderBottomColor: colors.outlineVariant,
+          },
+        ]}>
         <IconButton
           icon="arrow-left"
           size={24}
+          iconColor={colors.text}
           onPress={() => router.back()}
           accessibilityLabel="Kembali"
           style={styles.backButton}
         />
+        <Mascot
+          size="sm"
+          mood={isStudentTyping ? 'thinking' : 'curious'}
+          proCrown={isPro}
+        />
         <View style={styles.headerInfo}>
-          <Text style={styles.headerTitle} numberOfLines={1}>
+          <Text
+            style={[styles.headerTitle, { color: colors.text }]}
+            numberOfLines={1}>
             {session.topic}
           </Text>
-          <Text style={styles.headerSubtitle}>
-            Mengajar Lumi • {session.difficulty}
+          <Text
+            style={[styles.headerSubtitle, { color: colors.textSecondary }]}
+            numberOfLines={1}>
+            {session.difficulty} • Gaya {personaLabel}
           </Text>
         </View>
         <Pressable
           onPress={() => setConfirmVisible(true)}
           accessibilityRole="button"
           accessibilityLabel="Akhiri sesi belajar"
-          style={styles.endButton}>
-          <Text style={styles.endButtonText}>Akhiri</Text>
+          style={[
+            styles.endButton,
+            {
+              borderColor: colors.primary,
+              backgroundColor: colors.primaryContainer,
+            },
+          ]}>
+          <Text
+            style={[
+              styles.endButtonText,
+              { color: colors.onPrimaryContainer },
+            ]}>
+            Akhiri
+          </Text>
         </Pressable>
       </View>
+
+      <Pressable
+        onPress={() => setObjectivesExpanded((prev) => !prev)}
+        accessibilityRole="button"
+        style={[
+          styles.objectivesStrip,
+          {
+            backgroundColor: colors.surfaceVariant,
+            borderBottomColor: colors.outlineVariant,
+          },
+        ]}>
+        <View style={styles.objectivesHeader}>
+          <MaterialCommunityIcons
+            name="target"
+            size={15}
+            color={colors.primary}
+          />
+          <Text style={[styles.objectivesLabel, { color: colors.primary }]}>
+            Tujuan Belajar
+          </Text>
+          <MaterialCommunityIcons
+            name={objectivesExpanded ? 'chevron-up' : 'chevron-down'}
+            size={16}
+            color={colors.textSecondary}
+          />
+        </View>
+        <Text
+          style={[styles.objectivesText, { color: colors.textSecondary }]}
+          numberOfLines={objectivesExpanded ? undefined : 1}>
+          {session.objectives}
+        </Text>
+      </Pressable>
 
       <KeyboardAvoidingView
         style={styles.flex}
@@ -211,36 +310,90 @@ export default function TeachingChatScreen() {
           ListFooterComponent={
             isStudentTyping ? (
               <View style={styles.typingRow}>
-                <Mascot size="sm" />
-                <View style={styles.typingBubble}>
-                  <Text style={styles.typingText}>Lumi sedang berpikir...</Text>
+                <Mascot size="sm" mood="thinking" proCrown={isPro} />
+                <View
+                  style={[
+                    styles.typingBubble,
+                    { backgroundColor: colors.surfaceVariant },
+                  ]}>
+                  <Text
+                    style={[styles.typingText, { color: colors.textSecondary }]}>
+                    Lumi sedang berpikir...
+                  </Text>
                 </View>
               </View>
             ) : undefined
           }
           renderItem={({ item }) => {
             const isUser = item.sender === 'user';
+            const badgeLabel = item.replyType
+              ? REPLY_TYPE_BADGE[item.replyType]
+              : null;
             return (
               <View
                 style={[
                   styles.messageRow,
                   isUser ? styles.userRow : styles.studentRow,
                 ]}>
-                {!isUser ? <Mascot size="sm" /> : null}
+                {!isUser ? (
+                  <Mascot size="sm" mood="curious" proCrown={isPro} />
+                ) : null}
                 <View
                   style={[
                     styles.bubble,
-                    isUser ? styles.userBubble : styles.studentBubble,
+                    isUser
+                      ? [
+                          styles.userBubble,
+                          { backgroundColor: colors.primary },
+                        ]
+                      : [
+                          styles.studentBubble,
+                          {
+                            backgroundColor: colors.surface,
+                            borderColor: colors.outlineVariant,
+                          },
+                        ],
                   ]}>
                   {!isUser ? (
-                    <Text style={styles.senderLabel}>Lumi</Text>
+                    <View style={styles.bubbleHeader}>
+                      <Text
+                        style={[styles.senderLabel, { color: colors.primary }]}>
+                        Lumi
+                      </Text>
+                      {badgeLabel ? (
+                        <View
+                          style={[
+                            styles.replyTypePill,
+                            { backgroundColor: colors.primaryContainer },
+                          ]}>
+                          <Text
+                            style={[
+                              styles.replyTypeText,
+                              { color: colors.onPrimaryContainer },
+                            ]}>
+                            {badgeLabel}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
                   ) : null}
                   <Text
                     style={[
                       styles.messageText,
-                      isUser ? styles.userText : styles.studentText,
+                      { color: isUser ? colors.onPrimary : colors.text },
                     ]}>
                     {item.text}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.timestamp,
+                      {
+                        color: isUser
+                          ? 'rgba(255, 255, 255, 0.72)'
+                          : colors.textMuted,
+                      },
+                    ]}>
+                    {formatTime(item.createdAt)}
                   </Text>
                 </View>
               </View>
@@ -248,32 +401,78 @@ export default function TeachingChatScreen() {
           }}
         />
 
+        {!hasUserMessages && !isStudentTyping ? (
+          <View style={styles.starterRow}>
+            {STARTER_PROMPTS.map((prompt) => (
+              <Pressable
+                key={prompt}
+                onPress={() => setInputText(prompt)}
+                accessibilityRole="button"
+                style={[
+                  styles.starterChip,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.outline,
+                  },
+                ]}>
+                <Text
+                  style={[styles.starterText, { color: colors.primary }]}
+                  numberOfLines={1}>
+                  {prompt}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+
         {chatError ? (
-          <View style={styles.errorBanner}>
-            <Text style={styles.errorBannerText}>{chatError}</Text>
+          <View
+            style={[
+              styles.errorBanner,
+              { backgroundColor: colors.errorContainer },
+            ]}>
+            <Text style={[styles.errorBannerText, { color: colors.error }]}>
+              {chatError}
+            </Text>
             <Pressable
               onPress={() => setChatError(null)}
               accessibilityRole="button"
               style={styles.dismissButton}>
-              <Text style={styles.dismissText}>Tutup</Text>
+              <Text style={[styles.dismissText, { color: colors.error }]}>
+                Tutup
+              </Text>
             </Pressable>
           </View>
         ) : null}
 
-        <View style={styles.inputBar}>
-          <TextInput
-            mode="outlined"
-            placeholder="Jelaskan dengan bahasamu sendiri..."
-            value={inputText}
-            onChangeText={setInputText}
-            maxLength={MAX_CHAT_MESSAGE_LENGTH}
-            multiline
-            textAlignVertical="top"
-            style={styles.input}
-            outlineColor={colors.outline}
-            activeOutlineColor={colors.primary}
-            contentStyle={styles.inputContent}
-          />
+        <View
+          style={[
+            styles.inputBar,
+            {
+              backgroundColor: colors.surface,
+              borderTopColor: colors.outlineVariant,
+            },
+          ]}>
+          <View style={styles.inputColumn}>
+            <TextInput
+              mode="outlined"
+              placeholder="Jelaskan dengan bahasamu sendiri..."
+              value={inputText}
+              onChangeText={setInputText}
+              maxLength={MAX_CHAT_MESSAGE_LENGTH}
+              multiline
+              textAlignVertical="top"
+              style={[styles.input, { backgroundColor: colors.surface }]}
+              outlineColor={colors.outline}
+              activeOutlineColor={colors.primary}
+              contentStyle={styles.inputContent}
+            />
+            {inputText.length > 0 ? (
+              <Text style={[styles.charCounter, { color: colors.textMuted }]}>
+                {inputText.length}/{MAX_CHAT_MESSAGE_LENGTH}
+              </Text>
+            ) : null}
+          </View>
           <IconButton
             icon="send"
             mode="contained"
@@ -291,10 +490,13 @@ export default function TeachingChatScreen() {
       <Portal>
         <Dialog
           visible={confirmVisible}
-          onDismiss={() => setConfirmVisible(false)}>
-          <Dialog.Title>Akhiri sesi mengajar?</Dialog.Title>
+          onDismiss={() => setConfirmVisible(false)}
+          style={{ backgroundColor: colors.surface }}>
+          <Dialog.Title style={{ color: colors.text }}>
+            Akhiri sesi mengajar?
+          </Dialog.Title>
           <Dialog.Content>
-            <Text style={styles.dialogBody}>
+            <Text style={[styles.dialogBody, { color: colors.textSecondary }]}>
               Lumi akan merangkum sesi ini dan membuat penilaian atas
               penjelasanmu.
             </Text>
@@ -329,8 +531,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
     borderBottomWidth: layout.borderWidthThin,
-    borderBottomColor: colors.outlineVariant,
-    backgroundColor: colors.surface,
   },
   backButton: {
     minWidth: layout.minTouchTarget,
@@ -339,42 +539,54 @@ const styles = StyleSheet.create({
   },
   headerInfo: {
     flex: 1,
-    gap: spacing.xs / 2,
+    gap: 2,
   },
   headerTitle: {
     ...typography.subtitle,
-    color: colors.text,
   },
   headerSubtitle: {
     ...typography.caption,
-    color: colors.textSecondary,
   },
   endButton: {
-    minHeight: layout.minTouchTarget,
+    minHeight: layout.minTouchTarget - 6,
     paddingHorizontal: spacing.md,
-    borderRadius: radius.md,
+    borderRadius: radius.full,
     borderWidth: layout.borderWidthThin,
-    borderColor: colors.primary,
-    backgroundColor: colors.surface,
     justifyContent: 'center',
     alignItems: 'center',
   },
   endButtonText: {
     ...typography.label,
-    color: colors.primary,
+  },
+  objectivesStrip: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 2,
+    borderBottomWidth: layout.borderWidthThin,
+    gap: 2,
+  },
+  objectivesHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  objectivesLabel: {
+    ...typography.caption,
+    fontWeight: '700',
+    flex: 1,
+  },
+  objectivesText: {
+    ...typography.caption,
   },
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: spacing.sm,
-    backgroundColor: colors.errorContainer,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
   },
   errorBannerText: {
     ...typography.caption,
-    color: colors.error,
     flex: 1,
   },
   dismissButton: {
@@ -384,7 +596,6 @@ const styles = StyleSheet.create({
   },
   dismissText: {
     ...typography.label,
-    color: colors.error,
   },
   dialogActions: {
     flexDirection: 'column',
@@ -414,30 +625,41 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
     borderRadius: radius.lg,
-    gap: spacing.xs / 2,
+    gap: 4,
   },
   userBubble: {
-    backgroundColor: colors.primary,
     borderBottomRightRadius: radius.sm / 2,
   },
   studentBubble: {
-    backgroundColor: colors.surface,
     borderWidth: layout.borderWidthThin,
-    borderColor: colors.outlineVariant,
     borderBottomLeftRadius: radius.sm / 2,
+  },
+  bubbleHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    flexWrap: 'wrap',
   },
   senderLabel: {
     ...typography.label,
-    color: colors.primary,
+  },
+  replyTypePill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radius.full,
+  },
+  replyTypeText: {
+    ...typography.caption,
+    fontSize: 10,
+    fontWeight: '700',
   },
   messageText: {
     ...typography.body,
   },
-  userText: {
-    color: colors.onPrimary,
-  },
-  studentText: {
-    color: colors.text,
+  timestamp: {
+    ...typography.caption,
+    fontSize: 11,
+    alignSelf: 'flex-end',
   },
   typingRow: {
     flexDirection: 'row',
@@ -446,14 +668,29 @@ const styles = StyleSheet.create({
     marginTop: spacing.xs,
   },
   typingBubble: {
-    backgroundColor: colors.surfaceVariant,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
     borderRadius: radius.lg,
   },
   typingText: {
     ...typography.caption,
-    color: colors.textSecondary,
+  },
+  starterRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.xs,
+  },
+  starterChip: {
+    borderRadius: radius.full,
+    borderWidth: 1,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
+  },
+  starterText: {
+    ...typography.caption,
+    fontWeight: '600',
   },
   inputBar: {
     flexDirection: 'row',
@@ -461,16 +698,21 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
     padding: spacing.sm,
     borderTopWidth: layout.borderWidthThin,
-    borderTopColor: colors.outlineVariant,
-    backgroundColor: colors.surface,
+  },
+  inputColumn: {
+    flex: 1,
+    gap: 2,
   },
   input: {
-    flex: 1,
-    backgroundColor: colors.surface,
     maxHeight: spacing.xxl * 2.5,
   },
   inputContent: {
     minHeight: layout.minTouchTarget,
+  },
+  charCounter: {
+    ...typography.caption,
+    fontSize: 11,
+    alignSelf: 'flex-end',
   },
   sendButton: {
     minWidth: layout.minTouchTarget,
@@ -479,6 +721,5 @@ const styles = StyleSheet.create({
   },
   dialogBody: {
     ...typography.body,
-    color: colors.textSecondary,
   },
 });

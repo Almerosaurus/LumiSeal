@@ -1,12 +1,15 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { colors, layout, radius, spacing, typography } from '@/theme';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { layout, radius, spacing, typography, useAppTheme } from '@/theme';
 
 interface ScoreBarProps {
   label: string;
   score: number;
+  icon?: string;
 }
 
-export function ScoreBar({ label, score }: ScoreBarProps) {
+export function ScoreBar({ label, score, icon }: ScoreBarProps) {
+  const { colors } = useAppTheme();
   const clamped = Math.max(0, Math.min(100, Math.round(score)));
   const fillColor =
     clamped >= 75
@@ -18,10 +21,29 @@ export function ScoreBar({ label, score }: ScoreBarProps) {
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.label}>{label}</Text>
-        <Text style={styles.score}>{clamped}/100</Text>
+        <View style={styles.labelRow}>
+          {icon ? (
+            <MaterialCommunityIcons
+              name={icon as never}
+              size={16}
+              color={fillColor}
+            />
+          ) : null}
+          <Text style={[styles.label, { color: colors.textSecondary }]}>
+            {label}
+          </Text>
+        </View>
+        <View
+          style={[
+            styles.scorePill,
+            { backgroundColor: colors.surfaceVariant },
+          ]}>
+          <Text style={[styles.score, { color: colors.text }]}>
+            {clamped}/100
+          </Text>
+        </View>
       </View>
-      <View style={styles.track}>
+      <View style={[styles.track, { backgroundColor: colors.surfaceVariant }]}>
         <View
           style={[
             styles.fill,
@@ -41,19 +63,30 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: spacing.sm,
+  },
+  labelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    flex: 1,
   },
   label: {
     ...typography.caption,
-    color: colors.textSecondary,
+    fontWeight: '600',
     flex: 1,
+  },
+  scorePill: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+    borderRadius: radius.full,
   },
   score: {
     ...typography.label,
-    color: colors.text,
+    fontSize: 12,
   },
   track: {
     height: layout.progressBarHeight,
-    backgroundColor: colors.surfaceVariant,
     borderRadius: radius.full,
     overflow: 'hidden',
   },

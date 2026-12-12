@@ -1,5 +1,6 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { colors, spacing, typography } from '@/theme';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { radius, spacing, typography, useAppTheme } from '@/theme';
 import { AppButton } from './AppButton';
 
 interface ErrorStateProps {
@@ -15,10 +16,25 @@ export function ErrorState({
   retryLabel = 'Coba Lagi',
   onRetry,
 }: ErrorStateProps) {
+  const { colors } = useAppTheme();
+
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>{title}</Text>
-      <Text style={styles.message}>{message}</Text>
+      <View
+        style={[
+          styles.iconWrap,
+          { backgroundColor: colors.errorContainer },
+        ]}>
+        <MaterialCommunityIcons
+          name="alert-circle-outline"
+          size={28}
+          color={colors.error}
+        />
+      </View>
+      <Text style={[styles.title, { color: colors.error }]}>{title}</Text>
+      <Text style={[styles.message, { color: colors.textSecondary }]}>
+        {message}
+      </Text>
       {onRetry ? (
         <AppButton label={retryLabel} onPress={onRetry} variant="outline" />
       ) : null}
@@ -33,14 +49,19 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     gap: spacing.sm,
   },
+  iconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   title: {
     ...typography.title,
-    color: colors.error,
     textAlign: 'center',
   },
   message: {
     ...typography.body,
-    color: colors.textSecondary,
     textAlign: 'center',
   },
 });
