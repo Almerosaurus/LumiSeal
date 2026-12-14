@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Share, StyleSheet, Text, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -8,7 +8,9 @@ import {
   AppButton,
   AppCard,
   EmptyState,
+  ErrorState,
   FeatureGateModal,
+  LoadingState,
   Mascot,
   ProBadge,
   ScoreBar,
@@ -61,6 +63,8 @@ export default function AssessmentScreen() {
     (state) => state.profile.ruasUserId ?? ''
   );
   const updateProfile = useLearningStore((state) => state.updateProfile);
+  const loadSession = useLearningStore((state) => state.loadSession);
+  const sessionError = useLearningStore((state) => state.error);
   const setSessionRuasCertification = useLearningStore(
     (state) => state.setSessionRuasCertification
   );
@@ -89,6 +93,30 @@ export default function AssessmentScreen() {
   const [ruasRetrying, setRuasRetrying] = useState(false);
   const [ruasError, setRuasError] = useState<string | null>(null);
   const [gateVisible, setGateVisible] = useState(false);
+
+  useEffect(() => {
+    if (session && session.detailLoaded !== true) {
+      void loadSession(session.id);
+    }
+  }, [session, loadSession]);
+
+  if (session && session.detailLoaded !== true) {
+    return (
+      <ScreenContainer
+        edges={['top', 'bottom', 'left', 'right']}
+        contentContainerStyle={styles.emptyWrap}>
+        {sessionError ? (
+          <ErrorState
+            title="Penilaian belum termuat"
+            message={sessionError}
+            onRetry={() => void loadSession(session.id)}
+          />
+        ) : (
+          <LoadingState message="Memuat hasil penilaian..." />
+        )}
+      </ScreenContainer>
+    );
+  }
 
   if (!session || !session.assessment) {
     return (

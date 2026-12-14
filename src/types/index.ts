@@ -341,6 +341,10 @@ export interface LearningSession {
   personaStyle?: LumiPersonaStyle;
   documents: PdfDocument[];
   messages: ChatMessage[];
+  /** True when the full transcript has been fetched; false for list summaries. */
+  detailLoaded?: boolean;
+  /** Total messages on the server when messages is summarized as an empty array. */
+  messageCount?: number;
   status: SessionStatus;
   createdAt: string;
   updatedAt?: string;

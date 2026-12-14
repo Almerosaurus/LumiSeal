@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import {
   AppCard,
+  DeleteSessionButton,
   EmptyState,
   ErrorState,
   LoadingState,
@@ -254,7 +255,8 @@ export default function HomeScreen() {
             {activeSession.topic}
           </Text>
           <Text style={[styles.resumeMeta, { color: colors.textSecondary }]}>
-            Ketuk untuk lanjut mengajari Lumi ({activeSession.messages.length}{' '}
+            Ketuk untuk lanjut mengajari Lumi ({activeSession.messageCount ??
+              activeSession.messages.length}{' '}
             pesan)
           </Text>
         </AppCard>
@@ -405,11 +407,17 @@ export default function HomeScreen() {
                         Level {DIFFICULTY_LABEL[session.difficulty]} •{' '}
                         {session.documents.length} PDF
                       </Text>
-                      <MaterialCommunityIcons
-                        name="chevron-right"
-                        size={18}
-                        color={colors.textMuted}
-                      />
+                      <View style={styles.sessionActions}>
+                        <DeleteSessionButton
+                          sessionId={session.id}
+                          topic={session.topic}
+                        />
+                        <MaterialCommunityIcons
+                          name="chevron-right"
+                          size={18}
+                          color={colors.textMuted}
+                        />
+                      </View>
                     </View>
                   </View>
                 </View>
@@ -642,5 +650,11 @@ const styles = StyleSheet.create({
   },
   sessionMeta: {
     ...typography.caption,
+    flex: 1,
+  },
+  sessionActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
   },
 });

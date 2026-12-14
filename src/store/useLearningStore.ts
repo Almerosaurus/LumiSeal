@@ -4,7 +4,12 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import { ApiError, shouldUseLocalFallback } from '@/services/apiClient';
 import { getProfile, updateProfile as updateProfileRequest } from '@/services/authService';
 import { RuasService } from '@/services/ruasService';
-import { listSessions, upsertSession } from '@/services/sessionService';
+import {
+  deleteSession as deleteSessionRequest,
+  getSession as getSessionRequest,
+  listSessions,
+  upsertSession,
+} from '@/services/sessionService';
 import { createId } from '@/utils/id';
 import type {
   Assessment,
@@ -60,6 +65,7 @@ export interface LearningState {
   pendingRuasSubmissions: PendingRuasSubmission[];
   lastSyncedAt: string | null;
   activeSessionId: string | null;
+  deletingSessionIds: string[];
   isStudentTyping: boolean;
   isLoading: boolean;
   error: string | null;
@@ -82,6 +88,8 @@ export interface LearningState {
   ) => void;
   retryPendingRuasCertifications: (sessionId?: string) => Promise<void>;
   hydrateUserData: (user: AuthUser) => Promise<boolean>;
+  loadSession: (sessionId: string) => Promise<LearningSession | null>;
+  deleteSession: (sessionId: string) => Promise<boolean>;
   syncSession: (sessionId: string) => Promise<boolean>;
   updateProfile: (input: {
     name?: string;
@@ -109,6 +117,7 @@ export const useLearningStore = create<LearningState>()(
       pendingRuasSubmissions: [],
       lastSyncedAt: null,
       activeSessionId: null,
+      deletingSessionIds: [],
       isStudentTyping: false,
       isLoading: false,
       error: null,
@@ -124,6 +133,7 @@ export const useLearningStore = create<LearningState>()(
           ...(input.personaStyle ? { personaStyle: input.personaStyle } : {}),
           documents: input.documents,
           messages: [],
+          detailLoaded: true,
           status: 'active',
           createdAt: now,
           updatedAt: now,
@@ -402,6 +412,88 @@ export const useLearningStore = create<LearningState>()(
         }
       },
 
+      loadSession: async (sessionId) => {
+        const generation = dataGeneration;
+        const ownerId = get().dataOwnerId;
+        const existing = get().sessions.find((item) => item.id === sessionId);
+        if (existing?.detailLoaded === true) return existing;
+
+        try {
+          const session = await getSessionRequest(sessionId);
+          if (generation !== dataGeneration || get().dataOwnerId !== ownerId) {
+            return null;
+          }
+          set((state) => ({
+            sessions: state.sessions.some((item) => item.id === sessionId)
+              ? state.sessions.map((item) =>
+                  item.id === sessionId ? session : item
+                )
+              : [session, ...state.sessions],
+            error: null,
+          }));
+          return session;
+        } catch {
+          if (generation === dataGeneration && get().dataOwnerId === ownerId) {
+            set({
+              error:
+                'Detail sesi tidak dapat dimuat. Periksa koneksi lalu coba lagi.',
+            });
+          }
+          return null;
+        }
+      },
+
+      deleteSession: async (sessionId) => {
+        const generation = dataGeneration;
+        const ownerId = get().dataOwnerId;
+        set((state) => ({
+          deletingSessionIds: state.deletingSessionIds.includes(sessionId)
+            ? state.deletingSessionIds
+            : [...state.deletingSessionIds, sessionId],
+          error: null,
+        }));
+
+        const request = syncQueue.then(() => deleteSessionRequest(sessionId));
+        syncQueue = request.catch(() => undefined);
+
+        try {
+          await request;
+          if (generation !== dataGeneration || get().dataOwnerId !== ownerId) {
+            return false;
+          }
+          set((state) => ({
+            sessions: state.sessions.filter((item) => item.id !== sessionId),
+            pendingSyncSessionIds: state.pendingSyncSessionIds.filter(
+              (id) => id !== sessionId
+            ),
+            pendingRuasSubmissions: state.pendingRuasSubmissions.filter(
+              (item) => item.sessionId !== sessionId
+            ),
+            activeSessionId:
+              state.activeSessionId === sessionId
+                ? null
+                : state.activeSessionId,
+          }));
+          return true;
+        } catch {
+          if (generation === dataGeneration && get().dataOwnerId === ownerId) {
+            set({
+              error:
+                'Sesi belum dihapus karena server tidak dapat dihubungi. Sesi tetap tersimpan. Coba lagi.',
+            });
+          }
+          return false;
+        } finally {
+          if (generation === dataGeneration && get().dataOwnerId === ownerId) {
+            set((state) => ({
+              deletingSessionIds: state.deletingSessionIds.filter(
+                (id) => id !== sessionId
+              ),
+            }));
+          }
+        }
+      },
+
       syncSession: (sessionId) => {
         const operation = syncQueue.then(async () => {
           const generation = dataGeneration;
@@ -410,6 +502,7 @@ export const useLearningStore = create<LearningState>()(
             generation === dataGeneration && get().dataOwnerId === ownerId;
           const session = get().sessions.find((item) => item.id === sessionId);
           if (!session) return true;
+          if (get().deletingSessionIds.includes(sessionId)) return false;
           try {
             const stored = await upsertSession(session);
             if (!isCurrent()) return false;
@@ -471,6 +564,7 @@ export const useLearningStore = create<LearningState>()(
           pendingRuasSubmissions: [],
           lastSyncedAt: null,
           activeSessionId: null,
+          deletingSessionIds: [],
           isStudentTyping: false,
           isLoading: false,
           error: null,

@@ -238,9 +238,22 @@ export function parseLearningSession(value: unknown): LearningSession {
   if (body.status !== 'active' && body.status !== 'completed') {
     throw new Error('session.status tidak valid.');
   }
-  if (!Array.isArray(body.documents) || !Array.isArray(body.messages)) {
-    throw new Error('session.documents dan session.messages harus berupa array.');
+  if (!Array.isArray(body.documents)) {
+    throw new Error('session.documents harus berupa array.');
   }
+  if (body.messages !== undefined && !Array.isArray(body.messages)) {
+    throw new Error('session.messages harus berupa array.');
+  }
+  if (
+    body.messageCount !== undefined &&
+    (typeof body.messageCount !== 'number' ||
+      !Number.isFinite(body.messageCount) ||
+      body.messageCount < 0)
+  ) {
+    throw new Error('session.messageCount harus berupa angka non-negatif.');
+  }
+
+  const messages = body.messages ?? [];
 
   return {
     id: text(body.id, 'session.id'),
@@ -263,7 +276,11 @@ export function parseLearningSession(value: unknown): LearningSession {
         uri: optionalText(document.uri, `documents[${index}].uri`),
       };
     }),
-    messages: body.messages.map(parseMessage),
+    messages: messages.map(parseMessage),
+    messageCount:
+      body.messageCount === undefined
+        ? undefined
+        : (body.messageCount as number),
     status: body.status,
     createdAt: text(body.createdAt, 'session.createdAt'),
     updatedAt: optionalText(body.updatedAt, 'session.updatedAt'),
@@ -324,12 +341,25 @@ export function parseProfileResponse(value: unknown): { profile: AuthUser } {
 
 export function parseSessionsResponse(value: unknown): {
   sessions: LearningSession[];
+  meta?: { limit: number; offset: number; total: number };
 } {
   const body = record(value, 'response');
   if (!Array.isArray(body.sessions)) {
     throw new Error('sessions harus berupa array.');
   }
-  return { sessions: body.sessions.map(parseLearningSession) };
+  const meta = body.meta === undefined ? undefined : record(body.meta, 'meta');
+  return {
+    sessions: body.sessions.map(parseLearningSession),
+    ...(meta
+      ? {
+          meta: {
+            limit: finiteNumber(meta.limit, 'meta.limit'),
+            offset: finiteNumber(meta.offset, 'meta.offset'),
+            total: finiteNumber(meta.total, 'meta.total'),
+          },
+        }
+      : {}),
+  };
 }
 
 export function parseSessionResponse(value: unknown): {

@@ -8,6 +8,11 @@ const DEFAULT_DATA_FILE = fileURLToPath(
   new URL('./data/lumiseal.json', import.meta.url)
 );
 
+const MAX_SESSIONS_PER_USER = 50;
+const MAX_MESSAGES_PER_SESSION = 200;
+const MAX_OUTBOX_ITEMS = 100;
+const COMPLETED_PARTNER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
 /** Resolves the persistent JSON store path, ignoring blank env strings. */
 export function resolveDataFilePath(
   filePath?: string,
@@ -30,6 +35,60 @@ function emptyDatabase(): Database {
   };
 }
 
+function timestamp(value: unknown): number {
+  if (typeof value !== 'string') return Number.POSITIVE_INFINITY;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Applies bounded retention while preserving accounts and active work.
+ * This runs on startup and before every durable write.
+ */
+export function compactDatabase(data: Database): Database {
+  const now = Date.now();
+  const compacted = structuredClone(data);
+  compacted.accessTokens = compacted.accessTokens.filter(
+    (record) => timestamp(record.expiresAt) > now
+  );
+  compacted.refreshTokens = compacted.refreshTokens.filter(
+    (record) => !record.revokedAt && timestamp(record.expiresAt) > now
+  );
+
+  const sessionsByUser = new Map<string, Database['sessions']>();
+  for (const record of compacted.sessions) {
+    const records = sessionsByUser.get(record.userId) ?? [];
+    records.push(record);
+    sessionsByUser.set(record.userId, records);
+  }
+  compacted.sessions = Array.from(sessionsByUser.values()).flatMap((records) =>
+    records
+      .sort((a, b) => b.session.createdAt.localeCompare(a.session.createdAt))
+      .slice(0, MAX_SESSIONS_PER_USER)
+      .map((record) => ({
+        ...record,
+        session: {
+          ...record.session,
+          messages: record.session.messages.slice(-MAX_MESSAGES_PER_SESSION),
+        },
+      }))
+  );
+
+  compacted.partnerSessions = compacted.partnerSessions.filter((record) => {
+    if (record.status === 'pending') return true;
+    const updatedAt = timestamp(record.updatedAt || record.createdAt);
+    return now - updatedAt < COMPLETED_PARTNER_RETENTION_MS;
+  });
+
+  compacted.ruasCertificationOutbox = compacted.ruasCertificationOutbox
+    .sort((a, b) =>
+      (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)
+    )
+    .slice(0, MAX_OUTBOX_ITEMS);
+
+  return compacted;
+}
+
 export class JsonStore {
   private readonly filePath: string;
   private data: Database | undefined;
@@ -49,10 +108,11 @@ export class JsonStore {
   mutate<T>(mutator: (data: Database) => T | Promise<T>): Promise<T> {
     const operation = this.queue.then(async () => {
       await this.load();
-      const draft = structuredClone(this.data as Database);
+      const draft = compactDatabase(this.data as Database);
       const result = await mutator(draft);
-      await this.persist(draft);
-      this.data = draft;
+      const compacted = compactDatabase(draft);
+      await this.persist(compacted);
+      this.data = compacted;
       return result;
     });
 
@@ -85,7 +145,7 @@ export class JsonStore {
         ) {
           throw new Error('Invalid LumiSeal data file.');
         }
-        this.data = {
+        const nextData: Database = {
           version: 1,
           users: parsed.users,
           accessTokens: parsed.accessTokens,
@@ -95,6 +155,11 @@ export class JsonStore {
           partnerSessions: parsed.partnerSessions ?? [],
           ruasCertificationOutbox: parsed.ruasCertificationOutbox ?? [],
         };
+        const compacted = compactDatabase(nextData);
+        if (raw !== JSON.stringify(compacted)) {
+          await this.persist(compacted);
+        }
+        this.data = compacted;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         this.data = emptyDatabase();
@@ -112,7 +177,7 @@ export class JsonStore {
     await mkdir(dirname(this.filePath), { recursive: true });
     const temporaryPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
     try {
-      await writeFile(temporaryPath, `${JSON.stringify(data, null, 2)}\n`, {
+      await writeFile(temporaryPath, JSON.stringify(data), {
         encoding: 'utf8',
         mode: 0o600,
       });

@@ -26,6 +26,7 @@ export function makeSession(
     difficulty: 'Beginner',
     documents: [],
     messages: [],
+    detailLoaded: true,
     status: 'active',
     createdAt: '2026-12-01T08:00:00.000Z',
     ...overrides,

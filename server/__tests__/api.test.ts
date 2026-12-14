@@ -499,7 +499,7 @@ test('existing health, docs, student, assessment, and OpenAPI routes remain avai
   assert.equal(docs.status, 200);
   assert.match(docs.body, /SwaggerUIBundle/);
   assert.equal(openapi.status, 200);
-  assert.equal(openapi.body.info.version, '0.6.0');
+  assert.equal(openapi.body.info.version, '0.6.1');
   assert.equal(openapi.body.components.securitySchemes.bearerAuth.scheme, 'bearer');
   assert.equal(openapi.body.components.securitySchemes.apiKeyAuth.name, 'X-API-Key');
   assert.equal(
@@ -537,6 +537,13 @@ test('existing health, docs, student, assessment, and OpenAPI routes remain avai
   ]) {
     assert(openapi.body.paths[path], `Missing OpenAPI path ${path}`);
   }
+  assert.deepEqual(
+    openapi.body.paths['/sessions'].get.parameters.map((parameter: { name: string }) => parameter.name).sort(),
+    ['limit', 'offset', 'summary']
+  );
+  assert(openapi.body.paths['/sessions/{id}'].delete.responses['200']);
+  assert(openapi.body.paths['/sessions/{id}'].delete.responses['401']);
+  assert(openapi.body.paths['/sessions/{id}'].delete.responses['404']);
   assert.equal(reply.status, 200);
   assert.equal(typeof reply.body.text, 'string');
   assert.equal(reply.body.replyType, 'clarify');

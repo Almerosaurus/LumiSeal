@@ -451,17 +451,42 @@ export function createServer(options: ServerOptions = {}): http.Server {
 
       if (method === 'GET' && path === '/sessions') {
         const user = await authenticatedUser(req);
-        const sessions = await store.read((data) =>
+        const requestUrl = new URL(req.url ?? '/', 'http://localhost');
+        const parsedLimit = Number(requestUrl.searchParams.get('limit') ?? 50);
+        const limit = Number.isInteger(parsedLimit)
+          ? Math.min(100, Math.max(1, parsedLimit))
+          : 50;
+        const parsedOffset = Number(requestUrl.searchParams.get('offset') ?? 0);
+        const offset = Number.isInteger(parsedOffset)
+          ? Math.max(0, parsedOffset)
+          : 0;
+        const summary = ['1', 'true'].includes(
+          requestUrl.searchParams.get('summary') ?? ''
+        );
+        const allSessions = await store.read((data) =>
           data.sessions
             .filter((record) => record.userId === user.id)
             .map((record) => record.session)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         );
-        sendJson(res, 200, { sessions });
+        const total = allSessions.length;
+        const page = allSessions.slice(offset, offset + limit);
+        const sessions = summary
+          ? page.map((session) => ({
+              ...session,
+              messages: [],
+              messageCount: session.messages.length,
+            }))
+          : page;
+        sendJson(res, 200, {
+          sessions,
+          meta: { limit, offset, total },
+        });
         return;
       }
 
       const sessionMatch = /^\/sessions\/([^/]+)$/.exec(path);
-      if (sessionMatch && (method === 'GET' || method === 'PUT')) {
+      if (sessionMatch && (method === 'GET' || method === 'PUT' || method === 'DELETE')) {
         const user = await authenticatedUser(req);
         let sessionId: string;
         try {
@@ -483,6 +508,23 @@ export function createServer(options: ServerOptions = {}): http.Server {
             return record.session;
           });
           sendJson(res, 200, { session });
+          return;
+        }
+
+        if (method === 'DELETE') {
+          const result = await store.mutate((data) => {
+            const index = data.sessions.findIndex(
+              (record) =>
+                record.session.id === sessionId && record.userId === user.id
+            );
+            if (index < 0) throw new HttpError(404, 'Session not found.');
+            data.sessions.splice(index, 1);
+            data.ruasCertificationOutbox = data.ruasCertificationOutbox.filter(
+              (item) => !(item.userId === user.id && item.sessionId === sessionId)
+            );
+            return { ok: true };
+          });
+          sendJson(res, 200, result);
           return;
         }
 

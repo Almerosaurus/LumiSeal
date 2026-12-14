@@ -14,6 +14,7 @@ import { Dialog, IconButton, Portal, TextInput } from 'react-native-paper';
 import {
   AppButton,
   ErrorState,
+  LoadingState,
   Mascot,
   ScreenContainer,
 } from '@/components/ui';
@@ -66,6 +67,8 @@ export default function TeachingChatScreen() {
   const setStudentTyping = useLearningStore((state) => state.setStudentTyping);
   const completeSession = useLearningStore((state) => state.completeSession);
   const syncSession = useLearningStore((state) => state.syncSession);
+  const loadSession = useLearningStore((state) => state.loadSession);
+  const sessionError = useLearningStore((state) => state.error);
   const subscription = useSubscriptionStore((state) => state.subscription);
   const isPro = isSubscriptionPro(subscription);
 
@@ -79,6 +82,10 @@ export default function TeachingChatScreen() {
     const currentSession = useLearningStore
       .getState()
       .sessions.find((item) => item.id === sessionId);
+    if (currentSession && currentSession.detailLoaded !== true) {
+      void loadSession(currentSession.id);
+      return;
+    }
     if (!currentSession || currentSession.messages.length > 0) {
       return;
     }
@@ -111,7 +118,14 @@ export default function TeachingChatScreen() {
       cancelled = true;
       setStudentTyping(false);
     };
-  }, [sessionId, addMessage, setStudentTyping, syncSession]);
+  }, [
+    sessionId,
+    session?.detailLoaded,
+    addMessage,
+    loadSession,
+    setStudentTyping,
+    syncSession,
+  ]);
 
   useEffect(() => {
     if (session && session.messages.length > 0) {
@@ -128,6 +142,22 @@ export default function TeachingChatScreen() {
           retryLabel="Kembali ke Beranda"
           onRetry={() => router.replace('/(tabs)')}
         />
+      </ScreenContainer>
+    );
+  }
+
+  if (session.detailLoaded !== true) {
+    return (
+      <ScreenContainer edges={['top', 'bottom', 'left', 'right']}>
+        {sessionError ? (
+          <ErrorState
+            title="Detail sesi belum termuat"
+            message={sessionError}
+            onRetry={() => void loadSession(session.id)}
+          />
+        ) : (
+          <LoadingState message="Memuat percakapan sesi..." />
+        )}
       </ScreenContainer>
     );
   }

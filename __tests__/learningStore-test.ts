@@ -1,7 +1,12 @@
 import { ApiError } from '@/services/apiClient';
 import { getProfile, updateProfile } from '@/services/authService';
 import { RuasService } from '@/services/ruasService';
-import { listSessions, upsertSession } from '@/services/sessionService';
+import {
+  deleteSession,
+  getSession,
+  listSessions,
+  upsertSession,
+} from '@/services/sessionService';
 import { EMPTY_PROFILE, useLearningStore } from '@/store/useLearningStore';
 import type { AuthUser, LearningSession } from '@/types';
 import {
@@ -23,10 +28,14 @@ jest.mock('@/services/ruasService', () => ({
 }));
 
 jest.mock('@/services/sessionService', () => ({
+  deleteSession: jest.fn(),
+  getSession: jest.fn(),
   listSessions: jest.fn(),
   upsertSession: jest.fn(),
 }));
 
+const mockedDeleteSession = deleteSession as jest.MockedFunction<typeof deleteSession>;
+const mockedGetSession = getSession as jest.MockedFunction<typeof getSession>;
 const mockedListSessions = listSessions as jest.MockedFunction<typeof listSessions>;
 const mockedUpsertSession = upsertSession as jest.MockedFunction<typeof upsertSession>;
 const mockedGetProfile = getProfile as jest.MockedFunction<typeof getProfile>;
@@ -49,12 +58,18 @@ const user: AuthUser = {
 
 describe('learning store', () => {
   beforeEach(() => {
+    mockedDeleteSession.mockReset();
+    mockedGetSession.mockReset();
     mockedListSessions.mockReset();
     mockedUpsertSession.mockReset();
     mockedGetProfile.mockReset();
     mockedUpdateProfile.mockReset();
     mockedSubmitCert.mockReset();
     mockedRetryCert.mockReset();
+    mockedDeleteSession.mockResolvedValue({ ok: true });
+    mockedGetSession.mockImplementation(async (sessionId) =>
+      makeSession({ id: sessionId, detailLoaded: true })
+    );
     mockedListSessions.mockResolvedValue([]);
     mockedUpsertSession.mockImplementation(async (session) => ({
       ...session,
@@ -76,6 +91,7 @@ describe('learning store', () => {
       pendingRuasSubmissions: [],
       lastSyncedAt: null,
       activeSessionId: null,
+      deletingSessionIds: [],
       isStudentTyping: false,
       isLoading: false,
       error: null,
@@ -267,6 +283,199 @@ describe('learning store', () => {
     expect(useLearningStore.getState().sessions).toEqual([]);
     expect(useLearningStore.getState().dataOwnerId).toBeNull();
     expect(useLearningStore.getState().isLoading).toBe(false);
+  });
+
+  test('returns an already loaded session without fetching it again', async () => {
+    const session = makeSession({ detailLoaded: true });
+    useLearningStore.setState({ sessions: [session], dataOwnerId: user.id });
+
+    await expect(
+      useLearningStore.getState().loadSession(session.id)
+    ).resolves.toBe(session);
+    expect(mockedGetSession).not.toHaveBeenCalled();
+  });
+
+  test('replaces a summary with full detail and preserves unrelated sessions', async () => {
+    const summary = makeSession({
+      id: 'summary',
+      messages: [],
+      messageCount: 1,
+      detailLoaded: false,
+    });
+    const other = makeSession({ id: 'other' });
+    const full = {
+      ...summary,
+      messages: [makeUserMessage('Percakapan lengkap')],
+      detailLoaded: true,
+    };
+    mockedGetSession.mockResolvedValueOnce(full);
+    useLearningStore.setState({
+      sessions: [summary, other],
+      dataOwnerId: user.id,
+    });
+
+    await expect(
+      useLearningStore.getState().loadSession(summary.id)
+    ).resolves.toEqual(full);
+    expect(useLearningStore.getState().sessions).toEqual([full, other]);
+    expect(mockedGetSession).toHaveBeenCalledWith(summary.id);
+  });
+
+  test('keeps a summary when detail loading fails', async () => {
+    const summary = makeSession({ detailLoaded: false, messages: [] });
+    mockedGetSession.mockRejectedValueOnce(new ApiError('network', 'Offline'));
+    useLearningStore.setState({ sessions: [summary], dataOwnerId: user.id });
+
+    await expect(
+      useLearningStore.getState().loadSession(summary.id)
+    ).resolves.toBeNull();
+    expect(useLearningStore.getState().sessions).toEqual([summary]);
+    expect(useLearningStore.getState().error).toContain('Detail sesi');
+  });
+
+  test('deletes server-confirmed sessions and all matching local queue state', async () => {
+    const target = makeSession({ id: 'delete-me' });
+    const other = makeSession({ id: 'keep-me' });
+    useLearningStore.setState({
+      dataOwnerId: user.id,
+      sessions: [target, other],
+      pendingSyncSessionIds: [target.id, other.id],
+      pendingRuasSubmissions: [
+        {
+          sessionId: target.id,
+          ruasUserId: '3fa85f64-5717-4562-b3fc-2c963f66afa6',
+          queuedAt: '2026-12-01T08:00:00.000Z',
+        },
+        {
+          sessionId: other.id,
+          ruasUserId: '3fa85f64-5717-4562-b3fc-2c963f66afa6',
+          queuedAt: '2026-12-01T08:00:00.000Z',
+        },
+      ],
+      activeSessionId: target.id,
+    });
+
+    await expect(
+      useLearningStore.getState().deleteSession(target.id)
+    ).resolves.toBe(true);
+
+    const state = useLearningStore.getState();
+    expect(mockedDeleteSession).toHaveBeenCalledWith(target.id);
+    expect(state.sessions).toEqual([other]);
+    expect(state.pendingSyncSessionIds).toEqual([other.id]);
+    expect(state.pendingRuasSubmissions).toHaveLength(1);
+    expect(state.pendingRuasSubmissions[0].sessionId).toBe(other.id);
+    expect(state.activeSessionId).toBeNull();
+    expect(state.deletingSessionIds).toEqual([]);
+  });
+
+  test('retains local data and clears deleting state when server deletion fails', async () => {
+    const session = makeSession({ id: 'offline-delete' });
+    mockedDeleteSession.mockRejectedValueOnce(new ApiError('network', 'Offline'));
+    useLearningStore.setState({
+      dataOwnerId: user.id,
+      sessions: [session],
+      pendingSyncSessionIds: [session.id],
+      activeSessionId: session.id,
+    });
+
+    await expect(
+      useLearningStore.getState().deleteSession(session.id)
+    ).resolves.toBe(false);
+
+    const state = useLearningStore.getState();
+    expect(state.sessions).toEqual([session]);
+    expect(state.pendingSyncSessionIds).toEqual([session.id]);
+    expect(state.activeSessionId).toBe(session.id);
+    expect(state.deletingSessionIds).toEqual([]);
+    expect(state.error).toContain('Sesi tetap tersimpan');
+  });
+
+  test('serializes deletion with sync and prevents a queued upsert from recreating it', async () => {
+    const session = makeSession({ id: 'sync-delete-race' });
+    let finishUpsert!: (session: LearningSession) => void;
+    let notifyUpsertStarted!: () => void;
+    let finishDelete!: (result: { ok: true }) => void;
+    let notifyDeleteStarted!: () => void;
+    const upsertStarted = new Promise<void>((resolve) => {
+      notifyUpsertStarted = resolve;
+    });
+    const deleteStarted = new Promise<void>((resolve) => {
+      notifyDeleteStarted = resolve;
+    });
+    mockedUpsertSession.mockImplementationOnce(
+      () =>
+        new Promise<LearningSession>((resolve) => {
+          finishUpsert = resolve;
+          notifyUpsertStarted();
+        })
+    );
+    mockedDeleteSession.mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true }>((resolve) => {
+          finishDelete = resolve;
+          notifyDeleteStarted();
+        })
+    );
+    useLearningStore.setState({
+      dataOwnerId: user.id,
+      sessions: [session],
+      pendingSyncSessionIds: [session.id],
+    });
+
+    const syncRequest = useLearningStore.getState().syncSession(session.id);
+    await upsertStarted;
+    const deleteRequest = useLearningStore.getState().deleteSession(session.id);
+    await Promise.resolve();
+    expect(mockedDeleteSession).not.toHaveBeenCalled();
+
+    finishUpsert(session);
+    await syncRequest;
+    await deleteStarted;
+    const blockedSync = useLearningStore.getState().syncSession(session.id);
+    finishDelete({ ok: true });
+
+    await expect(deleteRequest).resolves.toBe(true);
+    await blockedSync;
+    expect(mockedUpsertSession).toHaveBeenCalledTimes(1);
+    expect(useLearningStore.getState().sessions).toEqual([]);
+  });
+
+  test('stale detail and delete failures cannot restore state after logout', async () => {
+    const session = makeSession({ id: 'stale', detailLoaded: false });
+    let rejectDetail!: (error: Error) => void;
+    let rejectDelete!: (error: Error) => void;
+    let notifyDeleteStarted!: () => void;
+    const deleteStarted = new Promise<void>((resolve) => {
+      notifyDeleteStarted = resolve;
+    });
+    mockedGetSession.mockImplementationOnce(
+      () =>
+        new Promise<LearningSession>((_resolve, reject) => {
+          rejectDetail = reject;
+        })
+    );
+    mockedDeleteSession.mockImplementationOnce(
+      () =>
+        new Promise<{ ok: true }>((_resolve, reject) => {
+          rejectDelete = reject;
+          notifyDeleteStarted();
+        })
+    );
+    useLearningStore.setState({ sessions: [session], dataOwnerId: user.id });
+
+    const detailRequest = useLearningStore.getState().loadSession(session.id);
+    const deleteRequest = useLearningStore.getState().deleteSession(session.id);
+    await deleteStarted;
+    useLearningStore.getState().resetUserData();
+    rejectDetail(new ApiError('network', 'Offline'));
+    rejectDelete(new ApiError('network', 'Offline'));
+
+    await expect(detailRequest).resolves.toBeNull();
+    await expect(deleteRequest).resolves.toBe(false);
+    expect(useLearningStore.getState().sessions).toEqual([]);
+    expect(useLearningStore.getState().deletingSessionIds).toEqual([]);
+    expect(useLearningStore.getState().error).toBeNull();
   });
 
   test('persists trainTrackerReference on createSession and queues/retries pending RUAS certification', async () => {

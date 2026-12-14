@@ -33,7 +33,7 @@ export const OPENAPI_SPEC = {
   openapi: '3.0.3',
   info: {
     title: 'LumiSeal API',
-    version: '0.6.0',
+    version: '0.6.1',
     description:
       'API untuk LumiSeal (Learning by Teaching): autentikasi, profil, sesi belajar, interaksi murid AI (Lumi), evaluasi penjelasan, Partner Open Host Service (/api/v1) dengan X-API-Key, integrasi outbound ke RUAS (/integrations/ruas) dengan pending outbox, serta integrasi outbound ke TrainTracker (/integrations/traintracker). Semua endpoint juga tersedia dengan prefix /api.',
   },
@@ -204,6 +204,11 @@ export const OPENAPI_SPEC = {
       get: {
         summary: 'Daftar sesi milik pengguna',
         security: BEARER,
+        parameters: [
+          { name: 'summary', in: 'query', schema: { type: 'boolean', default: false }, description: 'Jika true, transkrip diganti dengan messageCount.' },
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 } },
+          { name: 'offset', in: 'query', schema: { type: 'integer', minimum: 0, default: 0 } },
+        ],
         responses: {
           '200': JSON_RESPONSE('Daftar sesi', {
             type: 'object',
@@ -212,6 +217,14 @@ export const OPENAPI_SPEC = {
               sessions: {
                 type: 'array',
                 items: { $ref: '#/components/schemas/LearningSession' },
+              },
+              meta: {
+                type: 'object',
+                properties: {
+                  limit: { type: 'integer' },
+                  offset: { type: 'integer' },
+                  total: { type: 'integer' },
+                },
               },
             },
           }),
@@ -255,6 +268,21 @@ export const OPENAPI_SPEC = {
           '401': ERROR_RESPONSES['401'],
           '404': JSON_RESPONSE('Sesi tidak ditemukan atau bukan milik pengguna', { $ref: '#/components/schemas/Error' }),
           '413': JSON_RESPONSE('Body melebihi batas', { $ref: '#/components/schemas/Error' }),
+          '500': ERROR_RESPONSES['500'],
+        },
+      },
+      delete: {
+        summary: 'Hapus sesi secara permanen',
+        description: 'Menghapus sesi, transkrip, dan penilaian milik pengguna. Tidak dapat dibatalkan.',
+        security: BEARER,
+        responses: {
+          '200': JSON_RESPONSE('Sesi berhasil dihapus', {
+            type: 'object',
+            required: ['ok'],
+            properties: { ok: { type: 'boolean', example: true } },
+          }),
+          '401': ERROR_RESPONSES['401'],
+          '404': JSON_RESPONSE('Sesi tidak ditemukan atau bukan milik pengguna', { $ref: '#/components/schemas/Error' }),
           '500': ERROR_RESPONSES['500'],
         },
       },
@@ -772,6 +800,7 @@ export const OPENAPI_SPEC = {
           difficulty: { type: 'string', enum: ['Beginner', 'Intermediate', 'Advanced'] },
           documents: { type: 'array', maxItems: 50, items: { $ref: '#/components/schemas/SessionDocument' } },
           messages: { type: 'array', maxItems: 1000, items: { $ref: '#/components/schemas/ChatMessage' } },
+          messageCount: { type: 'integer', minimum: 0, description: 'Jumlah pesan sebelum ringkasan.' },
           status: { type: 'string', enum: ['active', 'completed'] },
           createdAt: { type: 'string', format: 'date-time' },
           updatedAt: { type: 'string', format: 'date-time' },

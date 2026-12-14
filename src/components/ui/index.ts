@@ -1,5 +1,6 @@
 export { AppButton } from './AppButton';
 export { AppCard } from './AppCard';
+export { DeleteSessionButton } from './DeleteSessionButton';
 export { ScreenContainer } from './ScreenContainer';
 export { SectionHeader } from './SectionHeader';
 export { Mascot, type MascotMood, type MascotSize } from './Mascot';

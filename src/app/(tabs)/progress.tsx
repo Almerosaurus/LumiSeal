@@ -5,6 +5,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import {
   AppButton,
   AppCard,
+  DeleteSessionButton,
   EmptyState,
   ErrorState,
   FeatureGateModal,
@@ -427,14 +428,21 @@ export default function ProgressScreen() {
                 numberOfLines={2}>
                 {session.topic}
               </Text>
-              <View
-                style={[
-                  styles.scorePill,
-                  { backgroundColor: colors.primaryContainer },
-                ]}>
-                <Text style={[styles.scorePillText, { color: colors.primary }]}>
-                  {session.assessment?.overall ?? 0}
-                </Text>
+              <View style={styles.historyActions}>
+                <View
+                  style={[
+                    styles.scorePill,
+                    { backgroundColor: colors.primaryContainer },
+                  ]}>
+                  <Text
+                    style={[styles.scorePillText, { color: colors.primary }]}>
+                    {session.assessment?.overall ?? 0}
+                  </Text>
+                </View>
+                <DeleteSessionButton
+                  sessionId={session.id}
+                  topic={session.topic}
+                />
               </View>
             </View>
             <Text style={[styles.meta, { color: colors.textSecondary }]}>
@@ -626,6 +634,11 @@ const styles = StyleSheet.create({
   topic: {
     ...typography.subtitle,
     flex: 1,
+  },
+  historyActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
   },
   scorePill: {
     borderRadius: radius.full,

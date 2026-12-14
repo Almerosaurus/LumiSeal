@@ -32,6 +32,10 @@ npm run api
 
 Backend menggunakan penyimpanan JSON persisten di `server/data/lumiseal.json`. Folder data runtime tidak dimasukkan ke Git. Konfigurasi yang tersedia dapat dilihat di `server/.env.example`; environment variable perlu diberikan melalui shell atau konfigurasi proses deployment.
 
+Penyimpanan ditulis sebagai JSON minified dan dikompaksi otomatis saat startup serta setiap mutasi. Retensi dibatasi hingga 50 sesi per pengguna, 200 pesan terakhir per sesi, sesi mitra terminal selama 30 hari, dan 100 item outbox RUAS; token kedaluwarsa/dicabut dibuang. Jalankan `npm run compact-data` untuk membuat backup berekstensi timestamp lalu memadatkan file data secara manual.
+
+Daftar sesi dimuat sebagai ringkasan berpaginasi (`summary`, `limit`, dan `offset`) dengan `messageCount`; transkrip lengkap baru diambil saat chat atau penilaian dibuka. Penghapusan permanen melalui `DELETE /sessions/:id` selalu meminta konfirmasi, memeriksa kepemilikan di server, dan baru menghapus cache/antrean lokal setelah server berhasil. Jika server offline atau permintaan gagal, data lokal tetap dipertahankan. Service `api` pada `compose.yaml` dibatasi hingga 256 MiB RAM dan 0,5 CPU.
+
 Untuk Android emulator, buat `.env.local`:
 
 ```bash
@@ -68,7 +72,7 @@ npx expo-doctor
 npx expo export --platform web
 ```
 
-Pada 11 Desember 2026, mobile memiliki 11 suite/68 test dan backend memiliki 20 test. Lint, TypeScript, dan web export juga lulus. Pengujian mencakup validasi form, selector, store, remote success/fallback, timeout, respons tidak valid, refresh/retry, logout, sinkronisasi offline, isolasi data akun, rotasi/reuse token, kepemilikan sesi, CORS, batas payload, integrasi TrainTracker/RUAS, dan persistensi setelah restart.
+Pada 14 Desember 2026, mobile memiliki 15 suite/94 test dan backend memiliki 25 test. Lint, TypeScript, Expo Doctor, dan web export juga lulus. Pengujian mencakup validasi form, selector, store, remote success/fallback, timeout, respons tidak valid, refresh/retry, logout, sinkronisasi offline, isolasi data akun, rotasi/reuse token, kepemilikan sesi, CORS, batas payload, integrasi TrainTracker/RUAS, pagination/lazy-load, konfirmasi dan kegagalan penghapusan, kompaksi/retensi penyimpanan, serta persistensi setelah restart.
 
 ## Struktur penting
 
@@ -84,9 +88,10 @@ src/
 server/
   index.ts             HTTP routes dan server factory
   auth.ts              password hashing dan token lifecycle
-  store.ts             penyimpanan JSON atomik dengan antrean mutasi
+  store.ts             penyimpanan JSON minified, atomik, retensi, dan antrean mutasi
+  compactData.ts       backup dan kompaksi manual melalui npm run compact-data
   validation.ts        validasi payload dan batas input
-  openApiSpec.ts       OpenAPI 0.6.0
+  openApiSpec.ts       OpenAPI 0.6.1
   __tests__/           integrasi API backend
 __tests__/             unit/component test mobile
 test-utils/            fixture dan Jest setup
@@ -105,12 +110,12 @@ API produksi yang sudah terverifikasi sebelumnya tetap berada di:
 - `POST /student/reply`
 - `POST /assessment/evaluate`
 
-Implementasi backend di repository sekarang menggunakan **OpenAPI 0.6.0** dan menambahkan:
+Implementasi backend di repository sekarang menggunakan **OpenAPI 0.6.1** dan menambahkan:
 
 - `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`
 - `GET /auth/me`
 - `GET/PATCH /profile` (termasuk pemetaan opsional `ruasUserId`)
-- `GET /sessions`, `GET/PUT /sessions/:id`
+- `GET /sessions` (ringkasan/pagination), `GET/PUT/DELETE /sessions/:id`
 - `GET /integrations/traintracker/exercises`, `GET /integrations/traintracker/exercises/:id`, `GET /integrations/traintracker/outdoor-advice`
 - `GET /integrations/ruas/status`, `GET /integrations/ruas/study-cases`, `POST /integrations/ruas/certifications`, `POST /integrations/ruas/certifications/retry`
 - `POST/GET /admin/api-keys`, `DELETE /admin/api-keys/:id` (atau lewat CLI `npm run api-key`)
@@ -136,7 +141,7 @@ Profile `preview` pada `eas.json` menghasilkan APK untuk distribusi internal:
 npx eas-cli@latest build --platform android --profile preview
 ```
 
-Perintah tersebut memerlukan akun Expo/EAS dan kredensial build. Deploy backend v0.6.0 terlebih dahulu agar seluruh fitur Login, sinkronisasi, dan integrasi pada APK dapat memakai `EXPO_PUBLIC_API_URL` produksi.
+Perintah tersebut memerlukan akun Expo/EAS dan kredensial build. Deploy backend v0.6.1 terlebih dahulu agar seluruh fitur Login, sinkronisasi, dan integrasi pada APK dapat memakai `EXPO_PUBLIC_API_URL` produksi.
 
 `.easignore` mengecualikan backend, dokumentasi, test, dan tooling pengembangan dari arsip upload EAS tanpa menghapusnya dari repository. File `src/`, `assets/`, `app.json`, `eas.json`, dan konfigurasi aplikasi tetap disertakan.
 
